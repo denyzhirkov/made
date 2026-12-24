@@ -3,10 +3,10 @@
 
 use crate::strings::{say, t};
 use std::{
-    env,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -14,7 +14,8 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    domain::{Kind, Phase, Session, WaitReason},
+    domain::{project_name, project_path, Kind, Phase, Provider, Session, WaitReason},
+    driver::Driver,
     error::{Code, Error, Result},
     shell_env,
     terminal::{run_until, Outcome, Program},
@@ -28,6 +29,83 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const BUSY_SETTLE: Duration = Duration::from_secs(4);
 /// Сразу после `stop` сессия ещё числится запущенной, и продолжение создаёт копию.
 const STOP_SETTLE: Duration = Duration::from_millis(1500);
+
+pub struct Claude {
+    /// Путь, который указал человек.
+    path: Mutex<Option<PathBuf>>,
+    /// Файл с хуками для сессий, которые запускает MADE.
+    hooks_file: PathBuf,
+}
+
+impl Claude {
+    pub fn new(path: Option<PathBuf>, hooks_file: PathBuf) -> Self {
+        Self {
+            path: Mutex::new(path),
+            hooks_file,
+        }
+    }
+
+    fn path(&self) -> Result<PathBuf> {
+        self.binary().ok_or_else(|| {
+            t(
+                "Claude Code не найден. Укажи путь к нему в настройках.",
+                "Claude Code not found. Set its path in settings.",
+            )
+            .into()
+        })
+    }
+}
+
+impl Driver for Claude {
+    fn provider(&self) -> Provider {
+        Provider::Claude
+    }
+
+    fn binary(&self) -> Option<PathBuf> {
+        let saved = self.path.lock().expect("поток монитора упал").clone();
+        saved.or_else(find_binary)
+    }
+
+    fn set_binary(&self, path: Option<&Path>) -> Result<()> {
+        if let Some(path) = path {
+            check_binary(path)?;
+        }
+        *self.path.lock().expect("поток монитора упал") = path.map(Into::into);
+        Ok(())
+    }
+
+    fn list(&self) -> Result<Vec<Session>> {
+        list_sessions(&self.path()?)
+    }
+
+    fn start(&self, project: &Path, prompt: &str) -> Result<String> {
+        start(&self.path()?, project, prompt, &self.hooks_file)
+    }
+
+    fn reply(&self, session: &Session, text: &str) -> Result<()> {
+        reply(&self.path()?, session, text)
+    }
+
+    fn stop(&self, short_id: &str) -> Result<()> {
+        stop(&self.path()?, short_id)
+    }
+
+    fn attach(&self, short_id: &str) -> Result<Program> {
+        Ok(Program {
+            bin: self.path()?,
+            args: attach_args(short_id),
+            cwd: shell_env::home(),
+        })
+    }
+
+    fn trust(&self, project: &Path) -> Result<Program> {
+        Ok(Program {
+            bin: self.path()?,
+            args: vec![],
+            cwd: project.into(),
+        })
+    }
+}
 
 /// Все поля, кроме идентификатора, необязательны: формат в research preview.
 #[derive(Debug, Deserialize)]
@@ -45,11 +123,11 @@ struct RawSession {
     waiting_for: Option<String>,
 }
 
-pub fn list_sessions(claude: &Path) -> Result<Vec<Session>> {
+fn list_sessions(claude: &Path) -> Result<Vec<Session>> {
     parse_sessions(&run(claude, &["agents", "--json", "--all"], None, TIMEOUT)?)
 }
 
-pub fn check_binary(claude: &Path) -> Result<()> {
+fn check_binary(claude: &Path) -> Result<()> {
     let version = run(claude, &["--version"], None, TIMEOUT)?;
     if version.contains("Claude Code") {
         Ok(())
@@ -63,44 +141,14 @@ pub fn check_binary(claude: &Path) -> Result<()> {
     }
 }
 
-/// Приложение из Finder не получает PATH терминала, поэтому обычные места
-/// установки проверяются явно.
-pub fn find_binary() -> Option<PathBuf> {
-    let from_path: Vec<_> = env::split_paths(shell_env::path()).collect();
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let usual = [
-        home.join(".local/bin"),
-        home.join(".claude/local"),
-        "/opt/homebrew/bin".into(),
-        "/usr/local/bin".into(),
-    ];
-    from_path
-        .into_iter()
-        .chain(usual)
-        .map(|dir| dir.join("claude"))
-        .find(|p| p.is_file())
-}
-
-/// Настройки пользователя, общие для всех сессий.
-pub fn settings_file() -> Result<PathBuf> {
-    config_dir(&shell_env::vars())
-        .map(|dir| dir.join("settings.json"))
-        .ok_or_else(|| t("Не знаю домашнюю папку", "Can't find the home folder").into())
-}
-
-/// Папка, которую прочитает сам Claude Code, если запустить его с этим окружением.
-fn config_dir(vars: &[(String, String)]) -> Option<PathBuf> {
-    let var = |name: &str| {
-        let found = vars.iter().find(|(k, v)| k == name && !v.is_empty());
-        found.map(|(_, v)| PathBuf::from(v))
-    };
-    var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("HOME")?.join(".claude")))
+fn find_binary() -> Option<PathBuf> {
+    shell_env::find("claude", Some(".claude/local"))
 }
 
 /// Запускает фоновую сессию и возвращает её короткий идентификатор.
 /// Настройки из `settings` сессия помнит сама: при ответе и продолжении
 /// передавать их снова нельзя, иначе появится копия.
-pub fn start(claude: &Path, project: &Path, prompt: &str, settings: &Path) -> Result<String> {
+fn start(claude: &Path, project: &Path, prompt: &str, settings: &Path) -> Result<String> {
     let settings = settings.to_string_lossy();
     let out = run(
         claude,
@@ -117,14 +165,14 @@ pub fn start(claude: &Path, project: &Path, prompt: &str, settings: &Path) -> Re
     })
 }
 
-pub fn stop(claude: &Path, short_id: &str) -> Result<()> {
+fn stop(claude: &Path, short_id: &str) -> Result<()> {
     run(claude, &["stop", short_id], None, TIMEOUT)?;
     thread::sleep(STOP_SETTLE);
     Ok(())
 }
 
 /// Отправляет текст фоновой сессии как её следующий ход.
-pub fn reply(claude: &Path, session: &Session, text: &str) -> Result<()> {
+fn reply(claude: &Path, session: &Session, text: &str) -> Result<()> {
     if session.kind == Kind::Interactive {
         // `--resume` открыл бы вторую копию разговора.
         return Err(t(
@@ -157,11 +205,11 @@ pub fn reply(claude: &Path, session: &Session, text: &str) -> Result<()> {
     // Живой сессии команда отдаёт текст, только если запущена в терминале,
     // и сразу открывает просмотр. Он не нужен, поэтому закрываем.
     let program = Program {
-        bin: claude,
+        bin: claude.into(),
         args: ["--resume", &session.id, "--", text]
             .map(String::from)
             .into(),
-        cwd,
+        cwd: cwd.into(),
     };
     // Доставку подтверждает сама сессия: из покоя она переходит к работе.
     let was_working = session.phase == Phase::Working;
@@ -187,7 +235,7 @@ pub fn reply(claude: &Path, session: &Session, text: &str) -> Result<()> {
     }
 }
 
-pub fn attach_args(short_id: &str) -> Vec<String> {
+fn attach_args(short_id: &str) -> Vec<String> {
     vec!["attach".into(), short_id.into()]
 }
 
@@ -303,8 +351,9 @@ fn to_session(raw: RawSession) -> Option<Session> {
     let project_path = project_path(&cwd).to_string();
     Some(Session {
         id: raw.session_id.or_else(|| raw.id.clone())?,
+        provider: Provider::Claude,
         short_id: raw.id,
-        project: project_path.rsplit('/').next().unwrap_or_default().into(),
+        project: project_name(&project_path).into(),
         project_path,
         cwd,
         name: raw.name.unwrap_or_default(),
@@ -341,11 +390,6 @@ fn wait_reason(waiting_for: Option<&str>) -> WaitReason {
         Some("dialog open") => WaitReason::Dialog,
         _ => WaitReason::Unspecified,
     }
-}
-
-fn project_path(cwd: &str) -> &str {
-    let root = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
-    root.trim_end_matches('/')
 }
 
 #[cfg(test)]
@@ -411,26 +455,6 @@ mod tests {
             assert!(e.message.contains("ответь"), "{e:?}");
         }
     }
-
-    #[test]
-    fn settings_live_where_claude_reads_them() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect()
-        };
-        let home = ("HOME", "/h");
-        assert_eq!(config_dir(&vars(&[home])), Some("/h/.claude".into()));
-        let own = vars(&[home, ("CLAUDE_CONFIG_DIR", "/c")]);
-        assert_eq!(config_dir(&own), Some("/c".into()));
-        assert_eq!(config_dir(&[]), None);
-    }
-
-    #[test]
-    fn worktree_belongs_to_its_project() {
-        assert_eq!(project_path("/p/app/.claude/worktrees/fix"), "/p/app");
-        assert_eq!(project_path("/p/app/"), "/p/app");
-    }
 }
 
 /// Проверка на настоящем Claude Code. Запуск: `MADE_TEST_REPO=<папка> cargo test --lib -- --ignored`, тратит лимит Claude.
@@ -438,6 +462,7 @@ mod tests {
 mod live {
     use super::*;
     use crate::terminal::Terminals;
+    use std::env;
 
     fn wait_for(claude: &Path, id: &str, what: &str, ready: impl Fn(&Session) -> bool) -> Session {
         let deadline = Instant::now() + Duration::from_secs(40);
@@ -488,9 +513,9 @@ mod live {
         // Ответ в терминале, как это сделает человек.
         let terminals = Terminals::default();
         let program = Program {
-            bin: &claude,
+            bin: claude.clone(),
             args: attach_args(&id),
-            cwd: repo,
+            cwd: repo.into(),
         };
         let tab = terminals.open(&program, 120, 40, |_| {}).unwrap();
         thread::sleep(Duration::from_secs(2));
@@ -521,8 +546,9 @@ mod live {
         use crate::{
             activity::{Activity, Ask, MAIN},
             domain::{Card, Group, Tracker},
+            hook_server::serve,
             hook_settings::write_session_file,
-            hub::{serve, Config, Hub},
+            hub::{Config, Hub},
         };
         use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
@@ -531,7 +557,7 @@ mod live {
         let claude = find_binary().expect("claude не найден");
         let config = Config::generate().unwrap();
         let settings = env::temp_dir().join("made-hooks-live.json");
-        write_session_file(&settings, config.endpoint(crate::hooks::Source::Session)).unwrap();
+        write_session_file(&settings, config.endpoint(crate::activity::Source::Session)).unwrap();
         let hub = Arc::new(Hub::new(config, HashMap::new()));
         tauri::async_runtime::spawn(serve(hub.clone()));
 
@@ -574,7 +600,11 @@ mod live {
             }
         };
         let asked = |a: &Activity| !a.asks.is_empty();
-        let over = |a: &Activity| a.summary.is_some();
+        // Пока субагент работает, главный может закончить ход промежуточной репликой.
+        let over = |a: &Activity| {
+            a.agents.iter().all(|a| a.ended_at.is_some())
+                && a.summary.as_ref().is_some_and(|s| s.contains("Blue"))
+        };
 
         let prompt = "Use the AskUserQuestion tool to ask me 'Red or blue?' with options Red and Blue. Then run exactly this bash command: touch hook-main.txt . Then launch one general-purpose subagent with run_in_background true whose only job is to run exactly this bash command: touch hook-sub.txt . When it is finished, reply with the chosen colour only.";
         let id = start(&claude, repo, prompt, &settings).unwrap();
@@ -620,8 +650,7 @@ mod live {
             [Phase::Waiting(WaitReason::Answer), permission, permission]
         );
         eprintln!("{a:#?}");
-        assert!(a.summary.unwrap().contains("Blue"));
-        assert!(a.agents.len() == 2 && a.agents.iter().all(|a| a.ended_at.is_some()));
+        assert_eq!(a.agents.len(), 2);
         for file in ["hook-main.txt", "hook-sub.txt"] {
             std::fs::remove_file(repo.join(file)).unwrap();
         }
@@ -634,8 +663,9 @@ mod live {
     #[ignore = "запускает настоящие сессии"]
     fn subagent_dialog_returns_to_the_terminal() {
         use crate::{
+            hook_server::serve,
             hook_settings::write_session_file,
-            hub::{serve, Config, Hub},
+            hub::{Config, Hub},
             monitor::now_ms,
             terminal::plain,
         };
@@ -649,7 +679,7 @@ mod live {
         let claude = find_binary().expect("claude не найден");
         let config = Config::generate().unwrap();
         let settings = env::temp_dir().join("made-hooks-terminal.json");
-        write_session_file(&settings, config.endpoint(crate::hooks::Source::Session)).unwrap();
+        write_session_file(&settings, config.endpoint(crate::activity::Source::Session)).unwrap();
         let hub = Arc::new(Hub::new(config, HashMap::new()));
         tauri::async_runtime::spawn(serve(hub.clone()));
 
@@ -663,22 +693,35 @@ mod live {
             let mut new = all.filter(|s| !before.contains(&s.id));
             new.find(|s| Path::new(&s.cwd) == repo && s.kind == Kind::Interactive)
         };
+        let screen = Arc::new(Mutex::new(vec![]));
         let until = |what: &str, ready: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(40);
             while !ready() {
-                assert!(Instant::now() < deadline, "не дождались «{what}»");
+                assert!(
+                    Instant::now() < deadline,
+                    "не дождались «{what}»: {}",
+                    plain(&String::from_utf8_lossy(&screen.lock().unwrap()))
+                );
                 thread::sleep(Duration::from_millis(200));
             }
         };
 
         let prompt = "Launch one general-purpose subagent with run_in_background true and end your turn immediately. Its only job is to run exactly this bash command: touch term-sub.txt";
-        let args = ["--settings", &settings.to_string_lossy(), prompt];
+        let settings = settings.to_string_lossy();
+        // Без настроек человека: там auto mode, в котором диалога нет, и хуки
+        // установленного MADE, который перехватил бы запрос.
+        let args = [
+            "--settings",
+            &settings,
+            "--setting-sources",
+            "project,local",
+            prompt,
+        ];
         let program = Program {
-            bin: &claude,
+            bin: claude.clone(),
             args: args.map(String::from).into(),
-            cwd: &repo,
+            cwd: repo.clone(),
         };
-        let screen = Arc::new(Mutex::new(vec![]));
         let output = screen.clone();
         let terminals = Terminals::default();
         let on_data = move |data: Vec<u8>| output.lock().unwrap().extend(data);

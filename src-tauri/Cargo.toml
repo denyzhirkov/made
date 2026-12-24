@@ -1,7 +1,7 @@
 [package]
 name = "made"
-version = "0.1.1"
-description = "macOS shell over Claude Code sessions: see who is waiting for you and answer in one click"
+version = "0.2.0"
+description = "macOS shell over Claude Code and Codex sessions: see who is waiting for you and answer in one click"
 license = "GPL-3.0-only"
 repository = "https://github.com/denyzhirkov/made"
 edition = "2021"
@@ -25,6 +25,8 @@ tauri-plugin-global-shortcut = "2"
 portable-pty = "0.9"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", default-features = false, features = ["net", "sync", "time"] }
+# Codex говорит по WebSocket поверх unix-сокета. Нужно только рукопожатие, без TLS и сети.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 # GPL-3.0: раздавать MADE с этим крейтом можно только на её условиях.
 tinyasr = "=0.1.0"
 transcribe-cpp = { version = "0.6", default-features = false, features = ["metal"] }

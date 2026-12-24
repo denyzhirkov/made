@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Card, Project, Snapshot } from "./api.ts";
-import { canReply, headline, isOutdated, neighbor, nextAsking, settleProject, survivor } from "./state.ts";
+import { canReply, headline, isOutdated, neighbor, nextAsking, settleProject, settleProvider, survivor } from "./state.ts";
 
 const card = (id: string, group: Card["group"], alive = true) => ({ id, group, alive }) as Card;
 
@@ -21,7 +21,7 @@ test("survivor выбирает соседа снизу, потом сверху
 
 test("headline не обещает спокойствия на устаревших данных", () => {
   const snapshot = (s: Partial<Snapshot>): Snapshot => ({
-    revision: 1, loaded: true, cards: [card("a", "calm")], settings: { handoverMinutes: 3 }, activity: {}, projects: [], error: null, claudePath: null, ...s,
+    revision: 1, loaded: true, cards: [card("a", "calm")], settings: { handoverMinutes: 3 }, activity: {}, projects: [], providers: ["claude"], error: null, claudePath: null, ...s,
   });
   assert.equal(headline(snapshot({})), "nobody");
   assert.equal(headline(snapshot({ error: "x" })), "nobodyStale");
@@ -33,13 +33,19 @@ test("headline не обещает спокойствия на устаревш�
 });
 
 test("settleProject ждёт первого опроса и не трогает выбор человека", () => {
-  const [a, b, c] = ["/a", "/b", "/c"].map((path): Project => ({ path, name: path, saved: false }));
+  const [a, b, c] = ["/a", "/b", "/c"].map((path): Project => ({ path, name: path, saved: false, provider: "claude" }));
   assert.equal(settleProject(null, "/b", { projects: [a], loaded: false }), null);
   assert.equal(settleProject(null, "/b", { projects: [a, b], loaded: true }), b);
   assert.equal(settleProject(null, "/b", { projects: [a, b], loaded: false }), b);
   assert.equal(settleProject(null, "/b", { projects: [a], loaded: true }), a);
   assert.equal(settleProject(c, "/b", { projects: [a, b], loaded: true }), c);
   assert.equal(settleProject(null, null, { projects: [], loaded: true }), null);
+});
+
+test("settleProvider заменяет только удалённого агента", () => {
+  assert.equal(settleProvider("codex", ["claude", "codex"]), "codex");
+  assert.equal(settleProvider("codex", ["claude"]), "claude");
+  assert.equal(settleProvider("codex", []), "codex");
 });
 
 test("isOutdated отбрасывает только более старые снимки", () => {

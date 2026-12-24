@@ -76,6 +76,7 @@ export function createSession(
   const drop = createDrop(projectPath, "idle");
   const name = el("h1", { className: "el" });
   const state = el("span", { className: "state num" });
+  const by = el("span", { className: "by", hidden: true });
   const task = el("p", { className: "el" });
   const next = el("button", { type: "button", className: "lk next", onclick: options.onNext, hidden: true });
   const stopArea = el("div", { className: "stop" });
@@ -86,7 +87,7 @@ export function createSession(
   setHint(task, () => ({ text: isClipped(task) ? card.name : "", dim: tilde(projectPath) }));
   setHint(name, () => (isClipped(name) ? { text: name.textContent } : null));
   const header = el("header", { className: "ph" },
-    drop, el("div", { className: "names" }, el("div", {}, name, state), task),
+    drop, el("div", { className: "names" }, el("div", {}, name, state, by), task),
     el("div", { className: "tools" }, others, stopArea, toggle, backButton(options.onBack)));
   const sessions = el("nav", { className: "sessions", ariaLabel: strings.sessionsLabel });
   const row = el("div", { className: "row" }, sessions, next);
@@ -111,7 +112,7 @@ export function createSession(
 
   function createReply(target: string) {
     const created = createEntry({
-      lead: el("b", { className: "lead", textContent: card.project }),
+      lead: el("span", { className: "lead" }, el("span", { className: "to", textContent: strings.to }), " ", el("b", { className: "el", textContent: card.project })),
       label: strings.reply,
       placeholder: strings.replyPlaceholder,
       submitLabel: strings.send,
@@ -128,21 +129,21 @@ export function createSession(
         startFresh = false;
         const working = card.phase.kind === "working";
         const result = deliver(text, async () => {
-          if (fresh) awaited = await startTask(projectPath, text);
+          if (fresh) awaited = await startTask(projectPath, text, card.provider);
           else await reply(target, text);
         });
         inFlight.set(id, { text, result });
-        const sent = await follow(result);
+        const sent = await follow(text, result);
         if (sent && fresh) created.status(strings.started(card.project));
-        else if (sent && working) created.status(strings.sentBusy);
+        else if (sent && working) created.sent(text, strings.sentBusy);
         return sent;
       },
     });
     // Обычный ответ и подхваченный с прошлого экрана заканчиваются одинаково.
-    const follow = async (result: Promise<boolean>) => {
+    const follow = async (text: string, result: Promise<boolean>) => {
       try {
         const sent = await result;
-        created.status(strings.sent);
+        created.sent(text, strings.sent);
         return sent;
       } catch (error) {
         if ((error as ApiError)?.code !== "no_transcript") throw error;
@@ -157,7 +158,7 @@ export function createSession(
       }
     };
     const pending = inFlight.get(id);
-    if (pending) void created.follow(pending.text, follow(pending.result));
+    if (pending) void created.follow(pending.text, follow(pending.text, pending.result));
     created.input.addEventListener("input", () => created.status(""));
     return created;
   }
@@ -179,12 +180,14 @@ export function createSession(
 
   /** То, что нельзя увидеть или сделать отсюда, и что с этим можно сделать. */
   function renderNotice(asked: boolean) {
+    // Ни хуки Claude Code, ни `/bg` сессии Codex не помогут.
+    const codex = card.provider === "codex";
     const key = JSON.stringify([gone, card.phase, card.group, card.alive, activity?.summary, !!activity, asked]);
     if (notice.dataset.key === key) return;
     notice.dataset.key = key;
     const text = (value: string, className = "") => el("p", { className, textContent: value });
     const parts: Node[] = [];
-    if (gone) parts.push(text(card.kind === "interactive" ? strings.interactiveGone : strings.gone));
+    if (gone) parts.push(text(card.kind === "interactive" && !codex ? strings.interactiveGone : strings.gone));
     else if (isAsking(card) && !asked) {
       parts.push(
         text(`${strings.asksFor} ${strings.needs[card.phase.kind === "waiting" ? card.phase.reason : "unspecified"]}`, "q"),
@@ -193,12 +196,13 @@ export function createSession(
     } else if (activity?.summary && !asked) parts.push(text(activity.summary, "summary"));
     if (!gone && !activity) {
       if (card.kind === "interactive") {
-        parts.push(text(strings.noHooks, "hint"), el("div", { className: "bt" },
+        if (!codex) parts.push(text(strings.noHooks, "hint"), el("div", { className: "bt" },
           el("button", { type: "button", className: "b", textContent: strings.connectHooks, onclick: options.onHooks })));
-      } else if (!terminal) parts.push(text(strings.noShortId, "hint"));
+      } else if (!terminal) parts.push(text(strings.noShortId(strings.providers[card.provider]), "hint"));
       else parts.push(text(strings.noSteps, "hint steps"));
     }
-    if (!gone && card.kind === "interactive") {
+    if (!gone && card.kind === "interactive" && codex) parts.push(text(strings.codexInteractive, "hint"));
+    else if (!gone && card.kind === "interactive") {
       const [before, command, after] = strings.interactiveHint;
       parts.push(el("p", { className: "hint" }, before, el("code", { textContent: command }), after));
     }
@@ -401,6 +405,8 @@ export function createSession(
       const groups = groupProjects(snapshot);
       project = groups.find((g) => g.path === projectPath);
       setText(name, project?.name ?? card.project);
+      setText(by, strings.providers[card.provider]);
+      by.hidden = snapshot.providers.length < 2 && card.provider === "claude";
       setText(task, card.name || strings.untitled);
       setDrop(drop, projectPath, toneOf(card), liveAgents(card, activity));
       root.dataset.tone = toneOf(card);

@@ -2,8 +2,8 @@
 
 use crate::strings::{say, t};
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
+    collections::{HashMap, HashSet},
+    path::Path,
     sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -14,18 +14,18 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
-    activity::Activity,
-    claude,
-    domain::{self, Card, Change, Phase, Project, Session, Tracker},
+    activity::{Activity, Source},
+    domain::{self, Card, Change, Phase, Project, Provider, Session, Tracker},
+    driver::Driver,
     error::Result,
     hook_settings::{self, Plan},
-    hooks::Source,
     hub::{Hub, Signal},
     models::Choice,
     notifier,
     settings::Settings,
     store::Store,
     strings,
+    terminal::Program,
 };
 
 const INTERVAL: Duration = Duration::from_millis(1500);
@@ -44,6 +44,8 @@ pub struct Snapshot {
     settings: Settings,
     activity: HashMap<String, Activity>,
     projects: Vec<Project>,
+    /// Установленные агенты в порядке показа.
+    providers: Vec<Provider>,
     error: Option<String>,
     claude_path: Option<String>,
 }
@@ -65,9 +67,27 @@ struct Inner {
     tracker: Tracker,
     sessions: Vec<Session>,
     projects: Vec<String>,
-    loaded: bool,
+    /// Чем в последний раз запускали задачу, по папкам.
+    launched: HashMap<String, Provider>,
+    /// Кто ведёт запущенную сессию, пока её нет в списке.
+    started: HashMap<String, Provider>,
+    /// Кто хотя бы раз ответил на опрос.
+    answered: HashSet<Provider>,
+    /// Чьи сессии попадали в список. По нему видно, кто может сказать, что её больше нет.
+    owners: HashMap<String, Provider>,
     /// Есть изменения, которые ещё не попали в базу.
     dirty: bool,
+    error: Option<String>,
+}
+
+struct Poll {
+    /// Когда опрос начался.
+    at: i64,
+    answered: Vec<Provider>,
+    /// Только от тех, кто ответил.
+    sessions: Vec<Session>,
+    /// Сессии тех, кто ответил, которых в списке больше нет.
+    gone: HashSet<String>,
     error: Option<String>,
 }
 
@@ -76,8 +96,8 @@ pub struct Monitor {
     /// Поднят, когда ждать следующего опроса не нужно.
     hurry: Signal,
     hub: Arc<Hub>,
-    /// Файл с хуками для сессий, которые запускает MADE.
-    hooks_file: PathBuf,
+    /// В порядке показа.
+    drivers: Vec<Box<dyn Driver>>,
     /// Последний показанный план: применить можно только его.
     plan: Mutex<Option<Plan>>,
     /// Ответ и остановка одной сессии идут по очереди, иначе появится её копия.
@@ -85,9 +105,14 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn new(store: Store, hub: Arc<Hub>, hooks_file: PathBuf) -> rusqlite::Result<Self> {
+    pub fn new(
+        store: Store,
+        hub: Arc<Hub>,
+        drivers: Vec<Box<dyn Driver>>,
+    ) -> rusqlite::Result<Self> {
         let tracker = Tracker::new(store.load_memory()?);
         let projects = store.projects()?;
+        let launched = store.launches()?;
         let settings = store.settings()?;
         Ok(Self {
             inner: Mutex::new(Inner {
@@ -97,13 +122,16 @@ impl Monitor {
                 tracker,
                 sessions: vec![],
                 projects,
-                loaded: false,
+                launched,
+                started: HashMap::new(),
+                answered: HashSet::new(),
+                owners: HashMap::new(),
                 dirty: false,
                 error: None,
             }),
             hurry: Signal::default(),
             hub,
-            hooks_file,
+            drivers,
             plan: Mutex::default(),
             acting: Mutex::default(),
         })
@@ -114,7 +142,7 @@ impl Monitor {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.lock().snapshot(&self.hub)
+        self.lock().snapshot(&self.hub, &self.drivers)
     }
 
     pub fn mark_reviewed(&self, id: &str) -> Result<Snapshot> {
@@ -122,16 +150,21 @@ impl Monitor {
         inner.tracker.mark_reviewed(id);
         inner.dirty = true;
         inner.save()?;
-        Ok(inner.snapshot(&self.hub))
+        Ok(inner.snapshot(&self.hub, &self.drivers))
     }
 
     /// Пустой путь возвращает автоматический поиск.
     pub fn set_claude_path(&self, path: &str) -> Result<()> {
         let path = Some(path.trim()).filter(|p| !p.is_empty());
-        if let Some(p) = path {
-            claude::check_binary(Path::new(p))?;
+        let claude = self.driver(Provider::Claude)?;
+        let old = self.lock().store.claude_path()?;
+        claude.set_binary(path.map(Path::new))?;
+        if let Err(e) = self.lock().store.set_claude_path(path) {
+            // Иначе новый путь действовал бы только до перезапуска. Прежний мог
+            // уже исчезнуть, но важнее ошибка базы.
+            let _ = claude.set_binary(old.as_deref().map(Path::new));
+            return Err(e.into());
         }
-        self.lock().store.set_claude_path(path)?;
         self.refresh();
         Ok(())
     }
@@ -158,7 +191,7 @@ impl Monitor {
 
     pub fn add_project(&self, path: &str) -> Result<Project> {
         self.change_projects(|store| store.add_project(path))?;
-        Ok(Project::new(path, true))
+        Ok(Project::new(path, true, &self.lock().launched))
     }
 
     pub fn remove_project(&self, path: &str) -> Result<()> {
@@ -174,13 +207,16 @@ impl Monitor {
         Ok(())
     }
 
-    pub fn start_task(&self, project: &str, prompt: &str) -> Result<String> {
-        let id = claude::start(
-            &self.claude()?,
-            Path::new(project),
-            prompt,
-            &self.hooks_file,
-        )?;
+    pub fn start_task(&self, project: &str, prompt: &str, provider: Provider) -> Result<String> {
+        let id = self.driver(provider)?.start(Path::new(project), prompt)?;
+        let mut inner = self.lock();
+        inner.started.insert(id.clone(), provider);
+        inner.launched.insert(project.into(), provider);
+        // Задача уже идёт: ошибка здесь подтолкнула бы запустить её второй раз.
+        if let Err(e) = inner.store.save_launch(project, provider) {
+            eprintln!("не удалось запомнить агента папки: {e}");
+        }
+        drop(inner);
         self.refresh();
         Ok(id)
     }
@@ -189,15 +225,12 @@ impl Monitor {
     pub fn reply(&self, short_id: &str, text: &str) -> Result<()> {
         let turn = self.turn(short_id);
         let _turn = turn.lock().expect("поток монитора упал");
-        let claude = self.claude()?;
-        let session = claude::list_sessions(&claude)?
-            .into_iter()
-            .find(|s| s.short_id.as_deref() == Some(short_id))
-            .ok_or(t(
-                "Такой сессии больше нет",
-                "That session no longer exists",
-            ))?;
-        claude::reply(&claude, &session, text)?;
+        let driver = self.owner(short_id)?;
+        let session = driver.session(short_id)?.ok_or(t(
+            "Такой сессии больше нет",
+            "That session no longer exists",
+        ))?;
+        driver.reply(&session, text)?;
         self.refresh();
         Ok(())
     }
@@ -210,20 +243,42 @@ impl Monitor {
     pub fn stop(&self, short_id: &str) -> Result<()> {
         let turn = self.turn(short_id);
         let _turn = turn.lock().expect("поток монитора упал");
-        claude::stop(&self.claude()?, short_id)?;
+        self.owner(short_id)?.stop(short_id)?;
         self.refresh();
         Ok(())
     }
 
-    pub fn claude(&self) -> Result<PathBuf> {
-        let path = self.lock().claude_path();
-        path.ok_or_else(|| {
-            t(
-                "Claude Code не найден. Укажи путь к нему в настройках.",
-                "Claude Code not found. Set its path in settings.",
+    pub fn attach(&self, short_id: &str) -> Result<Program> {
+        self.owner(short_id)?.attach(short_id)
+    }
+
+    /// Подтверждать доверие в терминале просит только Claude Code.
+    pub fn trust(&self, project: &str) -> Result<Program> {
+        self.driver(Provider::Claude)?.trust(Path::new(project))
+    }
+
+    fn driver(&self, provider: Provider) -> Result<&dyn Driver> {
+        let found = self.drivers.iter().find(|d| d.provider() == provider);
+        found.map(|d| &**d).ok_or_else(|| {
+            say!(
+                "MADE пока не умеет запускать {}",
+                "MADE can't run {} yet",
+                provider.name()
             )
             .into()
         })
+    }
+
+    fn owner(&self, short_id: &str) -> Result<&dyn Driver> {
+        let inner = self.lock();
+        let known = inner
+            .sessions
+            .iter()
+            .find(|s| s.short_id.as_deref() == Some(short_id))
+            .map(|s| s.provider)
+            .or_else(|| inner.started.get(short_id).copied());
+        drop(inner);
+        self.driver(known.unwrap_or(Provider::Claude))
     }
 
     pub fn decide(&self, ask: &str, allow: bool, message: Option<&str>) -> Result<()> {
@@ -239,16 +294,13 @@ impl Monitor {
     /// Об ответе в терминале хук не сообщает, поэтому перед решением смотрим
     /// свежий список. Если CLI не ответил, решение всё равно передаём.
     fn drop_answered(&self) {
-        let polled_at = now_ms();
-        if let Ok(sessions) = self.claude().and_then(|p| claude::list_sessions(&p)) {
-            self.hub.sync(&sessions, polled_at);
-        }
+        self.ask_agents();
     }
 
     pub fn plan_hooks(&self, install: bool) -> Result<Plan> {
         let settings = self.lock().settings;
         let plan = hook_settings::plan(
-            &claude::settings_file()?,
+            &hook_settings::user_file()?,
             self.hub.endpoint(Source::User),
             &settings,
             install,
@@ -264,7 +316,7 @@ impl Monitor {
             "Look at the file changes first",
         ))?;
         hook_settings::apply(
-            &claude::settings_file()?,
+            &hook_settings::user_file()?,
             self.hub.endpoint(Source::User),
             install,
             &shown,
@@ -299,55 +351,85 @@ impl Monitor {
         self.hurry.raise();
     }
 
-    /// Один опрос. CLI вызывается без блокировки, чтобы окно не ждало его.
-    fn poll(&self) -> Vec<Change> {
-        let polled_at = now_ms();
-        let result = self.claude().and_then(|p| claude::list_sessions(&p));
-        if let Ok(sessions) = &result {
-            self.hub.sync(sessions, polled_at);
-        }
-        let saved = self.save_activity();
-        let mut inner = self.lock();
-        let sessions = match result {
-            Ok(sessions) => sessions,
-            Err(e) => {
-                // Терминал не должен ждать, пока опрос починится.
-                self.hub
-                    .hand_over(&inner.sessions, inner.settings.handover_ms(), now_ms());
-                inner.error = Some(e.message);
-                return vec![];
-            }
+    /// Спрашивает всех агентов и сверяет с ними запросы. CLI вызывается без
+    /// блокировки, чтобы окно не ждало его.
+    fn ask_agents(&self) -> Poll {
+        let mut poll = Poll {
+            at: now_ms(),
+            answered: vec![],
+            sessions: vec![],
+            gone: HashSet::new(),
+            error: None,
         };
+        let mut errors = vec![];
+        for driver in &self.drivers {
+            match driver.list() {
+                Ok(sessions) => {
+                    poll.answered.push(driver.provider());
+                    poll.sessions.extend(sessions);
+                }
+                Err(e) => errors.push(e.message),
+            }
+        }
+        let owners = &mut self.lock().owners;
+        owners.extend(poll.sessions.iter().map(|s| (s.id.clone(), s.provider)));
+        if errors.is_empty() {
+            self.hub.sync(&poll.sessions, poll.at);
+        } else {
+            let listed: HashSet<_> = poll.sessions.iter().map(|s| &s.id).collect();
+            let gone = owners
+                .iter()
+                .filter(|(id, p)| poll.answered.contains(p) && !listed.contains(id));
+            poll.gone = gone.map(|(id, _)| id.clone()).collect();
+            self.hub.sync_partial(&poll.sessions, &poll.gone, poll.at);
+            poll.error = Some(errors.join("\n"));
+        }
+        poll
+    }
+
+    fn poll(&self) -> Vec<Change> {
+        let poll = self.ask_agents();
+        let saved = self.save_activity();
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        // Сессии агента, который не ответил, остаются прежними.
+        inner
+            .sessions
+            .retain(|s| !poll.answered.contains(&s.provider));
+        inner.sessions.extend(poll.sessions.iter().cloned());
+        // Терминал не должен ждать, пока опрос починится.
         self.hub
-            .hand_over(&sessions, inner.settings.handover_ms(), now_ms());
-        let first_poll = !inner.loaded;
+            .hand_over(&inner.sessions, inner.settings.handover_ms(), now_ms());
+        if poll.answered.is_empty() {
+            inner.error = poll.error;
+            return vec![];
+        }
+        let mut new = poll.answered;
+        new.retain(|p| inner.answered.insert(*p));
         let before = inner.tracker.memory().clone();
-        let changes = inner
-            .tracker
-            .update(&sessions, &self.hub.asks(), polled_at, now_ms());
-        inner.dirty |= first_poll || before != *inner.tracker.memory();
-        inner.sessions = sessions;
-        inner.loaded = true;
-        inner.error = match inner.dirty {
+        let asks = self.hub.asks();
+        let mut changes = if poll.error.is_none() {
+            inner
+                .tracker
+                .update(&poll.sessions, &asks, poll.at, now_ms())
+        } else {
+            inner
+                .tracker
+                .update_partial(&poll.sessions, &poll.gone, &asks, poll.at, now_ms())
+        };
+        inner.dirty |= !new.is_empty() || before != *inner.tracker.memory();
+        let unsaved = match inner.dirty {
             true => inner.save().err().map(|e| e.message),
             false => None,
-        }
-        .or(saved.err().map(|e| e.message));
+        };
+        inner.error = poll.error.or(unsaved).or(saved.err().map(|e| e.message));
         // Окно только что открыли: всё накопленное видно и без уведомлений.
-        if first_poll {
-            vec![]
-        } else {
-            changes
-        }
+        changes.retain(|c| !new.contains(&c.session.provider));
+        changes
     }
 }
 
 impl Inner {
-    fn claude_path(&self) -> Option<PathBuf> {
-        let saved = self.store.claude_path().ok().flatten();
-        saved.map(PathBuf::from).or_else(claude::find_binary)
-    }
-
     fn save(&mut self) -> Result<()> {
         self.store.save_memory(self.tracker.memory()).map_err(|e| {
             say!(
@@ -359,18 +441,26 @@ impl Inner {
         Ok(())
     }
 
-    fn snapshot(&mut self, hub: &Hub) -> Snapshot {
+    fn snapshot(&mut self, hub: &Hub, drivers: &[Box<dyn Driver>]) -> Snapshot {
         self.revision += 1;
         let (activity, asks) = hub.view(&self.sessions);
+        let installed: Vec<_> = drivers
+            .iter()
+            .filter_map(|d| Some((d.provider(), d.binary()?)))
+            .collect();
         Snapshot {
             revision: self.revision,
-            loaded: self.loaded,
+            loaded: !self.answered.is_empty(),
             cards: self.tracker.cards(&self.sessions, &asks),
             settings: self.settings,
             activity,
-            projects: domain::projects(&self.projects, &self.sessions),
+            projects: domain::projects(&self.projects, &self.sessions, &self.launched),
+            providers: installed.iter().map(|(p, _)| *p).collect(),
             error: self.error.clone().or_else(|| hub.error()),
-            claude_path: self.claude_path().map(|p| p.display().to_string()),
+            claude_path: installed
+                .iter()
+                .find(|(p, _)| *p == Provider::Claude)
+                .map(|(_, path)| path.display().to_string()),
         }
     }
 }
@@ -431,7 +521,246 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::Config;
+    use crate::{domain::Kind, error::Error, hub::Config};
+    use std::path::PathBuf;
+
+    /// `list` отдаёт то, что положил тест, `calls` помнит, о чём попросили.
+    struct Fake {
+        provider: Provider,
+        list: Mutex<Result<Vec<Session>>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(provider: Provider, list: Result<Vec<Session>>) -> Arc<Self> {
+            Arc::new(Self {
+                provider,
+                list: Mutex::new(list),
+                calls: Mutex::default(),
+            })
+        }
+
+        fn set(&self, list: Result<Vec<Session>>) {
+            *self.list.lock().unwrap() = list;
+        }
+
+        fn called(&self, what: String) {
+            self.calls.lock().unwrap().push(what);
+        }
+    }
+
+    impl Driver for Arc<Fake> {
+        fn provider(&self) -> Provider {
+            self.provider
+        }
+        fn binary(&self) -> Option<PathBuf> {
+            Some("/bin/agent".into())
+        }
+        fn set_binary(&self, path: Option<&Path>) -> Result<()> {
+            self.called(format!("binary {path:?}"));
+            Ok(())
+        }
+        fn list(&self) -> Result<Vec<Session>> {
+            self.list.lock().unwrap().clone()
+        }
+        fn start(&self, _: &Path, _: &str) -> Result<String> {
+            Ok("new".into())
+        }
+        fn reply(&self, session: &Session, text: &str) -> Result<()> {
+            self.called(format!("reply {} {text}", session.id));
+            Ok(())
+        }
+        fn stop(&self, short_id: &str) -> Result<()> {
+            self.called(format!("stop {short_id}"));
+            Ok(())
+        }
+        fn attach(&self, _: &str) -> Result<Program> {
+            Err("не нужен".into())
+        }
+        fn trust(&self, _: &Path) -> Result<Program> {
+            Err("не нужен".into())
+        }
+    }
+
+    fn session(provider: Provider, id: &str, phase: Phase) -> Session {
+        Session {
+            id: id.into(),
+            provider,
+            short_id: Some(id.into()),
+            project: "p".into(),
+            project_path: "/p".into(),
+            cwd: "/p".into(),
+            name: id.into(),
+            kind: Kind::Background,
+            alive: true,
+            started_at: Some(1),
+            phase,
+        }
+    }
+
+    /// База во временном файле, память о завершённых «a» и «b» и два агента.
+    fn two_agents(name: &str, claude: &Arc<Fake>, codex: &Arc<Fake>) -> (PathBuf, Monitor) {
+        let path = std::env::temp_dir().join(format!("made-{name}-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = Store::open(&path).unwrap();
+        let memory = domain::Memory {
+            phase: Phase::Done,
+            since: Some(5),
+            needs_review: false,
+        };
+        let ids = ["a", "b"].map(String::from);
+        store
+            .save_memory(&ids.clone().map(|id| (id, memory.clone())).into())
+            .unwrap();
+        store
+            .save_activity(&ids.map(|id| (id, Some(Activity::default()))))
+            .unwrap();
+        (path.clone(), with(store, claude, codex))
+    }
+
+    fn with(store: Store, claude: &Arc<Fake>, codex: &Arc<Fake>) -> Monitor {
+        let config = Config {
+            port: 1,
+            token: "t".into(),
+        };
+        let hub = Arc::new(Hub::new(config, store.load_activity().unwrap()));
+        let drivers: Vec<Box<dyn Driver>> = vec![Box::new(claude.clone()), Box::new(codex.clone())];
+        Monitor::new(store, hub, drivers).unwrap()
+    }
+
+    fn down() -> Result<Vec<Session>> {
+        Err(Error::from("Codex молчит"))
+    }
+
+    #[test]
+    fn failed_agent_keeps_its_sessions_while_the_other_updates() {
+        use Provider::{Claude, Codex};
+        let claude = Fake::new(Claude, Ok(vec![session(Claude, "a", Phase::Done)]));
+        let codex = Fake::new(Codex, down());
+        let (path, monitor) = two_agents("one-failed", &claude, &codex);
+        let phases = |s: &Snapshot| -> HashMap<String, Phase> {
+            let cards = s.cards.iter().map(|c| &c.session);
+            cards.map(|s| (s.id.clone(), s.phase)).collect()
+        };
+        assert!(!monitor.snapshot().loaded);
+
+        // Codex молчит с самого запуска: память о его сессиях цела.
+        assert!(monitor.poll().is_empty());
+        let shown = monitor.snapshot();
+        assert!(shown.loaded);
+        assert_eq!(shown.error.as_deref(), Some("Codex молчит"));
+        assert_eq!(phases(&shown).len(), 1);
+
+        // Прежнее состояние не считается новым: ни уведомления, ни «нужно посмотреть».
+        codex.set(Ok(vec![session(Codex, "b", Phase::Done)]));
+        assert!(monitor.poll().is_empty());
+        let shown = monitor.snapshot();
+        assert_eq!(shown.error, None);
+        assert!(shown.cards.iter().all(|c| c.since == Some(5)));
+        assert_eq!(shown.activity.len(), 2);
+
+        codex.set(down());
+        claude.set(Ok(vec![session(Claude, "a", Phase::Working)]));
+        assert_eq!(monitor.poll().len(), 1);
+        let shown = monitor.snapshot();
+        assert_eq!(shown.error.as_deref(), Some("Codex молчит"));
+        assert_eq!(
+            phases(&shown),
+            HashMap::from([("a".into(), Phase::Working), ("b".into(), Phase::Done)])
+        );
+        assert_eq!(shown.activity.len(), 2);
+
+        // Агент ответил, и сессии у него нет: теперь она исчезла.
+        codex.set(Ok(vec![]));
+        monitor.poll();
+        let shown = monitor.snapshot();
+        assert_eq!(phases(&shown).len(), 1);
+        assert_eq!(
+            monitor
+                .hub
+                .view(&[session(Codex, "b", Phase::Done)])
+                .0
+                .len(),
+            0
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn silent_agent_does_not_keep_the_dead_sessions_of_others() {
+        use Provider::{Claude, Codex};
+        let claude = Fake::new(Claude, Ok(vec![session(Claude, "a", Phase::Done)]));
+        let codex = Fake::new(Codex, down());
+        let (path, monitor) = two_agents("gone", &claude, &codex);
+        monitor.poll();
+        claude.set(Ok(vec![]));
+        monitor.poll();
+        // «b» никто ещё не называл своей: может, она у того, кто молчит.
+        let known = ["a", "b"].map(|id| session(Claude, id, Phase::Done));
+        let activity = monitor.hub.view(&known).0;
+        assert_eq!(activity.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(
+            monitor.lock().tracker.memory().keys().collect::<Vec<_>>(),
+            ["b"]
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn commands_reach_the_agent_that_owns_the_session() {
+        use Provider::{Claude, Codex};
+        let claude = Fake::new(Claude, Ok(vec![session(Claude, "a", Phase::Done)]));
+        let codex = Fake::new(Codex, Ok(vec![session(Codex, "b", Phase::Done)]));
+        let (path, monitor) = two_agents("owner", &claude, &codex);
+        monitor.poll();
+        monitor.reply("a", "x").unwrap();
+        monitor.reply("b", "y").unwrap();
+        // Запущенной сессии ещё нет в списке.
+        let id = monitor.start_task("/p", "hi", Codex).unwrap();
+        monitor.stop(&id).unwrap();
+        assert_eq!(*claude.calls.lock().unwrap(), ["reply a x"]);
+        assert_eq!(*codex.calls.lock().unwrap(), ["reply b y", "stop new"]);
+
+        let provider = |m: &Monitor| m.snapshot().projects[0].provider;
+        assert_eq!(provider(&monitor), Codex);
+        drop(monitor);
+        let monitor = with(Store::open(&path).unwrap(), &claude, &codex);
+        monitor.poll();
+        assert_eq!(provider(&monitor), Codex);
+        assert_eq!(monitor.snapshot().providers, [Claude, Codex]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unsaved_claude_path_does_not_apply() {
+        let claude = Fake::new(Provider::Claude, Ok(vec![]));
+        let codex = Fake::new(Provider::Codex, Ok(vec![]));
+        let (path, monitor) = two_agents("path", &claude, &codex);
+        monitor.set_claude_path("/old").unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+        assert!(monitor.set_claude_path("/new").is_err());
+        let calls = claude.calls.lock().unwrap();
+        assert_eq!(calls.last().unwrap(), "binary Some(\"/old\")");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn missing_agent_is_a_clear_error() {
+        let path = std::env::temp_dir().join(format!("made-missing-{}.db", std::process::id()));
+        let config = Config {
+            port: 1,
+            token: "t".into(),
+        };
+        let hub = Arc::new(Hub::new(config, HashMap::new()));
+        let monitor = Monitor::new(Store::open(&path).unwrap(), hub, vec![]).unwrap();
+        let e = monitor.start_task("/p", "hi", Provider::Codex).unwrap_err();
+        assert!(e.message.contains("Codex"), "{e:?}");
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn failed_save_is_repeated() {
@@ -445,7 +774,7 @@ mod tests {
             token: "t".into(),
         };
         let hub = Arc::new(Hub::new(config, store.load_activity().unwrap()));
-        let monitor = Monitor::new(store, hub.clone(), "".into()).unwrap();
+        let monitor = Monitor::new(store, hub.clone(), vec![]).unwrap();
         // Сессии больше нет, запись о ней пора удалить.
         hub.sync(&[], now_ms());
 

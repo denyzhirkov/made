@@ -1,8 +1,11 @@
 mod activity;
 mod claude;
+mod codex;
 mod commands;
 mod domain;
+mod driver;
 mod error;
+mod hook_server;
 mod hook_settings;
 mod hooks;
 mod hub;
@@ -89,11 +92,17 @@ pub fn run() {
             let voice_choice = store.voice_choice()?;
             let config = store.hooks_config(Config::generate)?;
             let hooks_file = dir.join("hooks.json");
-            hook_settings::write_session_file(&hooks_file, config.endpoint(hooks::Source::Session))
-                .map_err(|e| e.message)?;
+            hook_settings::write_session_file(
+                &hooks_file,
+                config.endpoint(activity::Source::Session),
+            )
+            .map_err(|e| e.message)?;
             let hub = Arc::new(Hub::new(config, store.load_activity()?));
-            tauri::async_runtime::spawn(hub::serve(hub.clone()));
-            app.manage(Monitor::new(store, hub, hooks_file)?);
+            tauri::async_runtime::spawn(hook_server::serve(hub.clone()));
+            let claude = claude::Claude::new(store.claude_path()?.map(Into::into), hooks_file);
+            let codex = codex::Codex::new(&dir, hub.clone());
+            let drivers: Vec<Box<dyn driver::Driver>> = vec![Box::new(claude), Box::new(codex)];
+            app.manage(Monitor::new(store, hub, drivers)?);
             voice_setup::setup(app.handle(), &dir, voice_choice);
             window::setup(app.handle())?;
             notifier::request_permission();

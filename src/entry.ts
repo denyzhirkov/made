@@ -1,4 +1,5 @@
 import { el, errorText, isEnter } from "./dom.ts";
+import { strings } from "./strings.ts";
 
 export interface Action {
   label: string;
@@ -8,6 +9,8 @@ export interface Action {
 export interface Entry {
   root: HTMLFormElement;
   input: HTMLTextAreaElement;
+  /** Само поле: набор, отправка и микрофон. Адресат и отметки снаружи. */
+  well: HTMLElement;
   submit(): Promise<void>;
   /** Показывает отправку, начатую раньше на другом экране. */
   follow(text: string, result: Promise<boolean>): Promise<void>;
@@ -16,6 +19,8 @@ export interface Entry {
   /** Набранное, но не отправленное. То, что сейчас отправляется, сюда не входит. */
   unsent(): string;
   status(text: string, tone?: "plain" | "error", action?: Action): void;
+  /** Что человек отправил и что с этим стало. */
+  sent(said: string, note: string): void;
 }
 
 export const joinText = (first: string, second: string) => [first, second].filter(Boolean).join("\n");
@@ -37,7 +42,8 @@ export function createEntry(options: {
   const input = el("textarea", { rows: 1, spellcheck: false, placeholder: options.placeholder, ariaLabel: options.label });
   const button = el("button", { type: "submit", className: "submit", textContent: options.submitLabel });
   const hint = el("kbd", { textContent: options.hint, ariaHidden: "true" });
-  const root = el("form", { className: "entry" }, status, options.lead, input, hint, button);
+  const well = el("div", { className: "well" }, input, hint, button);
+  const root = el("form", { className: "entry" }, status, options.lead, well);
   let busy = false;
   let queued = "";
 
@@ -70,6 +76,7 @@ export function createEntry(options: {
   const entry: Entry = {
     root,
     input,
+    well,
     async submit() {
       const text = input.value.trim();
       if (busy || !text) return;
@@ -94,6 +101,10 @@ export function createEntry(options: {
       status.classList.toggle("error", tone === "error");
       status.replaceChildren(statusText);
       if (action) status.append(" ", el("button", { type: "button", className: "lk", textContent: action.label, onclick: action.run }));
+    },
+    sent(said, note) {
+      entry.status(note);
+      status.prepend(el("b", { textContent: strings.you }), " ", el("span", { className: "said el", textContent: said }), " ");
     },
   };
 

@@ -1,8 +1,9 @@
-//! Окружение для процессов Claude Code. Приложение из Finder получает урезанный
+//! Окружение для процессов агентов. Приложение из Finder получает урезанный
 //! PATH, а фоновая сессия наследует его: без node, cargo и прочего она бесполезна.
 
 use std::{
     env,
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{mpsc, OnceLock},
     thread,
@@ -41,6 +42,26 @@ pub fn vars() -> Vec<(String, String)> {
 pub fn path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| login_path().unwrap_or_else(|| env::var("PATH").unwrap_or_default()))
+}
+
+pub fn home() -> PathBuf {
+    env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
+}
+
+/// Ищет программу в PATH и в обычных местах установки: приложение из Finder не
+/// получает PATH терминала. `own` — папка этой программы внутри домашней.
+pub fn find(program: &str, own: Option<&str>) -> Option<PathBuf> {
+    let home = home();
+    let usual = [
+        Some(home.join(".local/bin")),
+        own.map(|dir| home.join(dir)),
+        Some("/opt/homebrew/bin".into()),
+        Some("/usr/local/bin".into()),
+    ];
+    env::split_paths(path())
+        .chain(usual.into_iter().flatten())
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_file())
 }
 
 fn is_parent_session(key: &str) -> bool {

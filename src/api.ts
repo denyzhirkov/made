@@ -7,8 +7,12 @@ export type Phase =
   | { kind: "working" | "done" | "failed" | "stopped" | "idle" | "unknown" };
 export type Group = "waiting" | "review" | "working" | "calm";
 
+/** Агент, который ведёт сессию. */
+export type Provider = "claude" | "codex";
+
 export interface Card {
   id: string;
+  provider: Provider;
   /** Короткий идентификатор фоновой сессии. Без него нет ни терминала, ни остановки. */
   shortId: string | null;
   project: string;
@@ -27,6 +31,8 @@ export interface Project {
   name: string;
   /** Добавлен вручную. Остальные взяты из текущих сессий, и убрать их нельзя. */
   saved: boolean;
+  /** Чем запускали здесь задачу в последний раз, до первой `claude`. */
+  provider: Provider;
 }
 
 export type StepKind = "read" | "edit" | "run" | "think" | "wait" | "other";
@@ -91,6 +97,8 @@ export interface Snapshot {
   /** Подробности из хуков по `Card.id`. Нет ключа — хуков от сессии ещё не было. */
   activity: Record<string, Activity>;
   projects: Project[];
+  /** Кто установлен на этом Mac, в порядке показа. Выбирать есть из чего, только если их больше одного. */
+  providers: Provider[];
   error: string | null;
   claudePath: string | null;
 }
@@ -118,8 +126,8 @@ export const pickProject = () => invoke<Project | null>("pick_project");
 export const removeProject = (path: string) => invoke<void>("remove_project", { path });
 
 /** Запускает фоновую сессию и возвращает её `shortId`. Карточка придёт со следующим снимком. */
-export const startTask = (projectPath: string, prompt: string) =>
-  invoke<string>("start_task", { projectPath, prompt });
+export const startTask = (projectPath: string, prompt: string, provider: Provider) =>
+  invoke<string>("start_task", { projectPath, prompt, provider });
 
 /** Только для фоновых сессий. На открытый запрос разрешения или вопрос отвечают в терминале. */
 export const reply = (shortId: string, text: string) => invoke<void>("reply", { shortId, text });

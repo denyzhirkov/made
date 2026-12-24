@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use crate::{
     domain::{OpenAsk, Phase, WaitReason, SETTLE},
-    hooks::Source,
     steps::{self, QUESTION_TOOL},
 };
 
@@ -118,6 +117,19 @@ pub struct Activity {
     pub asks: Vec<Ask>,
 }
 
+/// Откуда пришло событие. Одно событие может прийти из обоих мест, и источник —
+/// единственный способ отличить копию от второго такого же вызова.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Файл `--settings` у сессий, запущенных из MADE.
+    Session,
+    /// `~/.claude/settings.json`.
+    User,
+    /// Сервер агента. Он сам сообщает, когда запрос закрыт, и угадывать это по опросу
+    /// нельзя.
+    Server,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
     pub source: Source,
@@ -207,6 +219,12 @@ struct Pending {
     at: i64,
     /// Когда ответить здесь стало нельзя.
     left: Option<i64>,
+}
+
+impl Pending {
+    fn guessed(&self) -> bool {
+        !self.sources.contains(&Source::Server)
+    }
 }
 
 /// Одна сессия. Повторное событие ничего не меняет.
@@ -448,7 +466,7 @@ impl Live {
         let answered: Vec<_> = self
             .pending
             .iter()
-            .filter(|p| p.agent == MAIN && p.at + SETTLE < polled_at)
+            .filter(|p| p.guessed() && p.agent == MAIN && p.at + SETTLE < polled_at)
             .map(|p| p.id.clone())
             .collect();
         for id in answered {
@@ -504,7 +522,7 @@ impl Live {
     /// Отдаёт терминалу запросы субагентов, открытые дольше `limit`: пока хук
     /// держит такой запрос, диалога в терминале нет.
     pub fn hand_over(&mut self, limit: i64, now: i64) -> bool {
-        let old = |p: &&Pending| p.agent != MAIN && p.at + limit <= now;
+        let old = |p: &&Pending| p.guessed() && p.agent != MAIN && p.at + limit <= now;
         let ids: Vec<_> = self
             .pending
             .iter()
@@ -530,8 +548,12 @@ impl Live {
         })
     }
 
+    /// Запросы без соединения, конец которых узнаём по косвенным признакам.
     pub fn lost(&self) -> Vec<String> {
-        let lost = self.pending.iter().filter(|p| p.left.is_some());
+        let lost = self
+            .pending
+            .iter()
+            .filter(|p| p.guessed() && p.left.is_some());
         lost.map(|p| p.id.clone()).collect()
     }
 
@@ -543,7 +565,7 @@ impl Live {
         let relevant = |p: &&Pending| p.left.is_some() || p.agent == MAIN;
         let mut handed = self.pending.iter().filter(relevant);
         let ask = match (&self.pending[..], handed.next(), handed.next()) {
-            ([p], ..) | (_, Some(p), None) if p.agent != MAIN => p,
+            ([p], ..) | (_, Some(p), None) if p.guessed() && p.agent != MAIN => p,
             _ => {
                 self.shown = None;
                 return None;
@@ -725,7 +747,7 @@ impl Live {
     }
 
     fn finished(&mut self, tool: &str, input: &Value, cwd: &str) {
-        if let Some(file) = steps::edited_file(tool, input, &self.root, cwd) {
+        for file in steps::edited_files(tool, input, &self.root, cwd) {
             let files = &mut self.activity.files;
             files.retain(|f| *f != file);
             files.insert(0, file);

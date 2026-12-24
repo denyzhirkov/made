@@ -1,6 +1,7 @@
 // Только для просмотра окна без бэкенда: `pnpm dev`, затем ?state=busy|quiet|calm|empty|one|many|nohooks|error|unreachable|loading|untrusted.
 // `&open=home` или `&open=<проект>` сразу раскрывает панель, `&bg=bright` кладёт под неё светлый фон.
 // `&voice=new|missing|loading|failed|nomic|silent|slow` меняет голос: `new` — ещё не спрашивали, без него TinyASR скачана и речь слышна.
+// `&agents=1` оставляет одного Claude: выбора агента нет.
 // `&edge=bottom` ставит капсулу у нижнего края: карточка с вопросом выливается вверх.
 // Сочетание ⌃⌥Пробел: `mock.voice.key()`, в самом окне браузера работают и клавиши.
 // В сборку не попадает, см. условие в main.ts.
@@ -8,20 +9,20 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { translate } from "./mock.en.ts";
 import { language } from "./strings.ts";
-import type { Activity, Agent, ApiError, Card, Project, Snapshot, Step, StepKind, Voice, VoiceFile, VoiceModelId } from "./api.ts";
+import type { Activity, Agent, ApiError, Card, Project, Provider, Snapshot, Step, StepKind, Voice, VoiceFile, VoiceModelId } from "./api.ts";
 
 const local: <T>(value: T) => T = language === "en" ? translate : (value) => value;
 const MIN = 60_000;
 const root = "/Users/you/Projects/";
 
-type Seed = Omit<Card, "id" | "projectPath" | "startedAt" | "since"> & { id?: string; ago: number | null; started: number };
+type Seed = Omit<Card, "id" | "provider" | "projectPath" | "startedAt" | "since"> & { id?: string; provider?: Provider; ago: number | null; started: number };
 
 const seeds: Seed[] = [
   { id: "harbor", shortId: "a1f03c", project: "harbor", name: "Перенести расчёт комиссий на numeric", kind: "background", alive: true, phase: { kind: "waiting", reason: "permission" }, group: "waiting", ago: 4, started: 20 },
   { id: "mail", shortId: "f3380d", project: "harbor", name: "Вынести отправку писем в отдельный модуль, не меняя внешнего поведения", kind: "background", alive: true, phase: { kind: "working" }, group: "working", ago: 3, started: 12 },
   { id: "landing", shortId: "c77e10", project: "landing", name: "Обновить тексты на странице тарифов", kind: "background", alive: true, phase: { kind: "waiting", reason: "answer" }, group: "waiting", ago: 0.7, started: 9 },
   { id: "billing", shortId: "e915f2", project: "billing", name: "Вынести НДС в отдельный модуль", kind: "background", alive: true, phase: { kind: "working" }, group: "working", ago: 18, started: 18 },
-  { id: "atlas", shortId: "0b52c4", project: "atlas", name: "Разобраться, почему падает миграция 0042", kind: "background", alive: true, phase: { kind: "working" }, group: "working", ago: 6, started: 6 },
+  { id: "atlas", provider: "codex", shortId: "0b52c4", project: "atlas", name: "Разобраться, почему падает миграция 0042", kind: "background", alive: true, phase: { kind: "working" }, group: "working", ago: 6, started: 6 },
   { id: "made", shortId: "d20b9a", project: "made", name: "Тесты на определение состояния", kind: "background", alive: true, phase: { kind: "done" }, group: "review", ago: 7, started: 31 },
   { id: "wiki", shortId: "19ac77", project: "wiki", name: "Поиск по заметкам", kind: "background", alive: false, phase: { kind: "done" }, group: "calm", ago: 1500, started: 1600 },
   { id: "search", shortId: "2c08e1", project: "search-bot", name: "Проверить часовые пояса", kind: "background", alive: false, phase: { kind: "failed" }, group: "calm", ago: 125, started: 200 },
@@ -121,6 +122,7 @@ export function install() {
   const state = query.get("state") ?? "busy";
   const now = Date.now();
   let cards: Card[] = local(seeds).map(({ ago, started, ...seed }) => ({
+    provider: "claude",
     ...seed,
     id: seed.id!,
     projectPath: root + seed.project,
@@ -146,7 +148,7 @@ export function install() {
   }
 
   let projects: Project[] = [...new Set(cards.map((c) => c.project))].map((name) => ({
-    path: root + name, name, saved: name === "made" || name === "wiki",
+    path: root + name, name, saved: name === "made" || name === "wiki", provider: name === "atlas" ? "codex" : "claude",
   }));
   let claudePath: string | null = "/Users/you/.local/bin/claude";
   let trusted = state !== "untrusted";
@@ -179,6 +181,12 @@ export function install() {
     noBackup: false,
     failSettings: "",
     settings: { handoverMinutes: 3 },
+    /** `?agents=1`: на этом Mac только Claude. */
+    providers: (query.get("agents") === "1" ? ["claude"] : ["claude", "codex"]) as Provider[],
+    started: [] as { projectPath: string; provider: Provider }[],
+    project(name: string, change: Partial<Project>) {
+      projects = projects.map((p) => (p.name === name ? { ...p, ...change } : p));
+    },
     agents: (id: string) => activity[id]?.agents ?? [],
     push: () => emit("snapshot", snapshot()),
     activity: (id: string, change: Partial<Activity>) => {
@@ -241,6 +249,7 @@ export function install() {
     activity,
     settings: mock.settings,
     projects,
+    providers: mock.providers,
     error: failure || null,
     claudePath,
   });
@@ -287,22 +296,24 @@ export function install() {
       return "0.1.0";
     },
     async pick_project() {
-      const project = { path: root + "new-project", name: "new-project", saved: true };
+      const project: Project = { path: root + "new-project", name: "new-project", saved: true, provider: "claude" };
       projects = [...projects.filter((p) => p.path !== project.path), project];
       return project;
     },
     remove_project({ path }) {
       projects = projects.filter((p) => p.path !== path);
     },
-    async start_task({ projectPath, prompt }) {
+    async start_task({ projectPath, prompt, provider }) {
       await wait(prompt.includes("долго") ? 1500 : 300);
       if (!trusted) return fail("Workspace not trusted", "untrusted");
       if (prompt.includes("ошибка")) return fail("Не удалось запустить claude: процесс завершился с кодом 1.");
+      mock.started.push({ projectPath, provider });
+      projects = projects.map((p) => (p.path === projectPath ? { ...p, provider } : p));
       const shortId = Math.random().toString(16).slice(2, 8);
       const at = Date.now();
       const name = projectPath.slice(root.length);
       cards = [...cards, {
-        id: shortId, shortId, project: name, projectPath, name: prompt, kind: "background", alive: true,
+        id: shortId, provider, shortId, project: name, projectPath, name: prompt, kind: "background", alive: true,
         startedAt: at, phase: { kind: "working" }, group: "working", since: at,
       }];
       return shortId;
@@ -325,7 +336,7 @@ export function install() {
       channels.set(id, channel);
       const lines = target.kind === "trust"
         ? [`\x1b[1mДоверяешь файлам в этой папке?\x1b[0m\r\n${target.projectPath}\r\n\r\n\x1b[36m❯ 1. Да\x1b[0m\r\n  2. Нет\r\n\r\nНажми Enter: `]
-        : ANSI;
+        : cards.find((c) => c.shortId === target.shortId)?.provider === "codex" ? ANSI.map((line) => line.replace("Claude Code", "Codex")) : ANSI;
       setTimeout(() => lines.forEach((line) => print(id, line)), mock.outputDelay);
       if (target.kind === "trust") trusted = false;
       return id;

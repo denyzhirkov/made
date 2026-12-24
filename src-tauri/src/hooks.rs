@@ -1,36 +1,27 @@
 //! Формат хуков Claude Code: события на входе, решения на выходе и запись
 //! для настроек.
 
-use crate::strings::t;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    activity::{AgentRef, Event, EventKind},
-    error::Result,
+    activity::{AgentRef, Event, EventKind, Source},
     hook_settings::Endpoint,
+    hub::Decision,
     settings::MAX_HANDOVER,
 };
 
 const PATH: &str = "/made/hook/";
 
-/// Откуда взялся хук. Одно событие может прийти из обоих мест, и адрес —
-/// единственный способ отличить копию от второго такого же вызова.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Source {
-    /// Файл `--settings` у сессий, запущенных из MADE.
-    Session,
-    /// `~/.claude/settings.json`.
-    User,
-}
-
 impl Source {
+    /// Источники, которые присылают события по HTTP.
     pub const ALL: [Self; 2] = [Self::Session, Self::User];
 
     pub fn path(self) -> String {
         let name = match self {
             Self::Session => "session",
             Self::User => "user",
+            Self::Server => "server",
         };
         format!("{PATH}{name}")
     }
@@ -160,9 +151,18 @@ pub fn parse(body: &[u8], source: Source) -> Option<Event> {
     })
 }
 
-pub fn decision(allow: bool, message: Option<&str>) -> String {
+/// Тело ответа на `PermissionRequest`. Пустое оставляет решение за терминалом.
+pub fn reply(decision: Option<Decision>, input: &Value) -> String {
+    match decision {
+        Some(Decision::Verdict { allow, message }) => verdict(allow, message.as_deref()),
+        Some(Decision::Answers(list)) => answers(input, &list),
+        None => String::new(),
+    }
+}
+
+fn verdict(allow: bool, message: Option<&str>) -> String {
     let message = message.map(str::trim).filter(|m| !m.is_empty());
-    reply(match (allow, message) {
+    wrap(match (allow, message) {
         (true, _) => json!({ "behavior": "allow" }),
         (false, None) => json!({ "behavior": "deny" }),
         (false, Some(m)) => json!({ "behavior": "deny", "message": m }),
@@ -170,33 +170,22 @@ pub fn decision(allow: bool, message: Option<&str>) -> String {
 }
 
 /// Ответы на вопросы: исходные аргументы и `answers` с ключами по тексту вопроса.
-pub fn answers(input: &Value, answers: &[String]) -> Result<String> {
-    let texts: Vec<_> = input["questions"]
+fn answers(input: &Value, answers: &[String]) -> String {
+    let texts = input["questions"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|q| q["question"].as_str())
-        .collect();
-    if texts.len() != answers.len() || answers.iter().any(|a| a.trim().is_empty()) {
-        return Err(t(
-            "Нужен ответ на каждый вопрос",
-            "Every question needs an answer",
-        )
-        .into());
-    }
+        .filter_map(|q| q["question"].as_str());
     let by_question: Map<_, _> = texts
-        .into_iter()
         .zip(answers)
         .map(|(q, a)| (q.to_string(), json!(a)))
         .collect();
     let mut updated = input.clone();
     updated["answers"] = by_question.into();
-    Ok(reply(
-        json!({ "behavior": "allow", "updatedInput": updated }),
-    ))
+    wrap(json!({ "behavior": "allow", "updatedInput": updated }))
 }
 
-fn reply(decision: Value) -> String {
+fn wrap(decision: Value) -> String {
     json!({ "hookSpecificOutput": { "hookEventName": PERMISSION, "decision": decision } })
         .to_string()
 }
@@ -239,23 +228,26 @@ mod tests {
 
     #[test]
     fn decisions_have_the_documented_shape() {
-        let v = |s: String| serde_json::from_str::<Value>(&s).unwrap();
+        let input = json!({"questions": [{"question": "A?"}, {"question": "B?"}]});
+        let v = |d| serde_json::from_str::<Value>(&reply(Some(d), &input)).unwrap();
+        let verdict = |allow, message: Option<&str>| Decision::Verdict {
+            allow,
+            message: message.map(Into::into),
+        };
         assert_eq!(
-            v(decision(true, None)),
+            v(verdict(true, None)),
             json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}})
         );
-        let deny = v(decision(false, Some("не сейчас")));
+        let deny = v(verdict(false, Some("не сейчас")));
         assert_eq!(
             deny["hookSpecificOutput"]["decision"],
             json!({"behavior": "deny", "message": "не сейчас"})
         );
-        let input = json!({"questions": [{"question": "A?"}, {"question": "B?"}]});
-        let both = v(answers(&input, &["1".into(), "2, 3".into()]).unwrap());
+        let both = v(Decision::Answers(vec!["1".into(), "2, 3".into()]));
         assert_eq!(
             both["hookSpecificOutput"]["decision"]["updatedInput"],
             json!({"questions": [{"question": "A?"}, {"question": "B?"}], "answers": {"A?": "1", "B?": "2, 3"}})
         );
-        assert!(answers(&input, &["1".into()]).is_err());
-        assert!(answers(&input, &["1".into(), " ".into()]).is_err());
+        assert_eq!(reply(None, &input), "");
     }
 }

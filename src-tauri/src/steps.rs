@@ -6,6 +6,10 @@ use serde_json::Value;
 use crate::activity::{Question, StepKind};
 
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
+/// Правка нескольких файлов одним вызовом, есть у Codex.
+pub const PATCH_TOOL: &str = "apply_patch";
+/// Не вызов, а сообщение MADE в ходе агента.
+pub const NOTE_TOOL: &str = "made_note";
 const STEP_LIMIT: usize = 80;
 
 /// Шаг по вызову инструмента: «правит vat/round.ts», «запускает cargo test».
@@ -17,6 +21,10 @@ pub fn describe(tool: &str, input: &Value, root: &str, cwd: &str) -> (StepKind, 
             (StepKind::Edit, say!("правит {}", "edits {}", path()))
         }
         "Write" => (StepKind::Edit, say!("пишет {}", "writes {}", path())),
+        PATCH_TOOL => {
+            let files = edited_files(tool, input, root, cwd).join(", ");
+            (StepKind::Edit, say!("правит {}", "edits {}", files))
+        }
         "Read" => (StepKind::Read, say!("читает {}", "reads {}", path())),
         "Grep" => (
             StepKind::Read,
@@ -62,6 +70,7 @@ pub fn describe(tool: &str, input: &Value, root: &str, cwd: &str) -> (StepKind, 
             StepKind::Other,
             t("предлагает план", "proposes a plan").into(),
         ),
+        NOTE_TOOL => (StepKind::Other, text("text").into()),
         QUESTION_TOOL => (
             StepKind::Wait,
             t("ждёт ответа", "waiting for an answer").into(),
@@ -101,6 +110,7 @@ pub fn permission(tool: &str, input: &Value) -> (String, String) {
             say!("Записать {}", "Write {}", text("file_path")),
             text("content"),
         ),
+        PATCH_TOOL => (text("description"), text("diff")),
         "WebFetch" => (t("Открыть страницу", "Open a page").into(), text("url")),
         "WebSearch" => (t("Искать в сети", "Search the web").into(), text("query")),
         "ExitPlanMode" => (
@@ -149,11 +159,18 @@ pub fn questions(input: &Value) -> Vec<Question> {
         .collect()
 }
 
-/// Файл, который меняет вызов.
-pub fn edited_file(tool: &str, input: &Value, root: &str, cwd: &str) -> Option<String> {
-    matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
-        .then(|| target(input).map(|p| relative(p, root, cwd)))
-        .flatten()
+/// Файлы, которые меняет вызов.
+pub fn edited_files(tool: &str, input: &Value, root: &str, cwd: &str) -> Vec<String> {
+    let paths: Vec<_> = match tool {
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => target(input).into_iter().collect(),
+        PATCH_TOOL => {
+            let files = input["files"].as_array().into_iter().flatten();
+            files.filter_map(Value::as_str).collect()
+        }
+        _ => vec![],
+    };
+    let short = paths.into_iter().map(|p| relative(p, root, cwd));
+    short.collect()
 }
 
 fn target(input: &Value) -> Option<&str> {

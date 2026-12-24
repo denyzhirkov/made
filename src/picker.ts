@@ -2,37 +2,53 @@ import { pickProject, removeProject } from "./api.ts";
 import type { Project, Snapshot } from "./api.ts";
 import { el, errorText } from "./dom.ts";
 import { tilde } from "./format.ts";
+import { createMenu } from "./menu.ts";
 import { settleProject } from "./state.ts";
 import { strings } from "./strings.ts";
 import { isClipped, setHint } from "./tip.ts";
 
 const STORED = "project";
 
-export function createPicker(options: { onChosen: () => void; onAdded: (project: Project) => void; onError: (message: string) => void }) {
-  const button = el("button", { type: "button", className: "picker-button", ariaHasPopup: "menu" });
-  const menu = el("div", { className: "picker-menu", role: "menu", ariaLabel: strings.project, hidden: true });
-  const root = el("div", { className: "picker" }, button, menu);
+export function createPicker(options: {
+  onChosen: () => void;
+  onAdded: (project: Project) => void;
+  onError: (message: string) => void;
+  /** Проект в кнопке: после каждого выбора и снимка. */
+  onProject: (project: Project | null) => void;
+}) {
   let projects: Project[] = [];
   let chosen: Project | null = null;
   let choosing = false;
 
-  const items = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
+  const menu = createMenu({
+    label: strings.project,
+    render: renderItems,
+    onKey(e) {
+      if (e.key !== "Backspace" && e.key !== "Delete") return false;
+      const path = document.activeElement?.closest<HTMLElement>(".picker-item")?.dataset.key;
+      const project = projects.find((p) => p.path === path);
+      if (project?.saved) void remove(project);
+      return true;
+    },
+  });
+  const { button } = menu;
+  /** Выбранный, каким его знает последний снимок. */
+  const known = () => projects.find((p) => p.path === chosen?.path) ?? chosen;
 
   function choose(project: Project | null) {
     chosen = project;
     if (project) localStorage.setItem(STORED, project.path);
     renderButton();
+    options.onProject(known());
   }
 
   function renderButton() {
     button.textContent = chosen?.name ?? strings.chooseProject;
     button.ariaLabel = `${strings.project}: ${button.textContent}`;
-    button.ariaExpanded = String(!menu.hidden);
   }
 
-  function renderMenu() {
-    const focused = document.activeElement?.closest<HTMLElement>(".picker-item")?.dataset.path;
-    menu.replaceChildren(
+  function renderItems() {
+    return [
       ...projects.map((project) => {
         const row = el(
           "div",
@@ -45,7 +61,7 @@ export function createPicker(options: { onChosen: () => void; onAdded: (project:
               ariaChecked: String(project.path === chosen?.path),
               onclick: () => {
                 choose(project);
-                close();
+                menu.close();
                 options.onChosen();
               },
             },
@@ -53,7 +69,7 @@ export function createPicker(options: { onChosen: () => void; onAdded: (project:
             el("span", { className: "path", textContent: tilde(project.path) }),
           ),
         );
-        row.dataset.path = project.path;
+        row.dataset.key = project.path;
         if (project.saved) {
           row.append(
             el("button", {
@@ -74,29 +90,13 @@ export function createPicker(options: { onChosen: () => void; onAdded: (project:
         textContent: strings.addProject,
         onclick: () => void add(),
       }),
-    );
-    if (focused) {
-      const row = menu.querySelector<HTMLElement>(`[data-path="${CSS.escape(focused)}"] [role]`);
-      (row ?? items()[0])?.focus();
-    }
-  }
-
-  function open() {
-    menu.hidden = false;
-    renderButton();
-    renderMenu();
-    (menu.querySelector<HTMLElement>("[aria-checked=true]") ?? items()[0])?.focus();
-  }
-
-  function close() {
-    menu.hidden = true;
-    renderButton();
+    ];
   }
 
   function setProjects(next: Project[]) {
     if (JSON.stringify(next) === JSON.stringify(projects)) return;
     projects = next;
-    if (!menu.hidden) renderMenu();
+    menu.refresh();
   }
 
   function update(snapshot: Snapshot) {
@@ -106,6 +106,7 @@ export function createPicker(options: { onChosen: () => void; onAdded: (project:
       renderButton();
     }
     setProjects(snapshot.projects);
+    options.onProject(known());
   }
 
   async function add() {
@@ -116,7 +117,7 @@ export function createPicker(options: { onChosen: () => void; onAdded: (project:
       if (!project) return;
       if (!projects.some((p) => p.path === project.path)) setProjects([...projects, project]);
       choose(project);
-      close();
+      menu.close();
       options.onAdded(project);
     } catch (error) {
       options.onError(errorText(error));
@@ -136,40 +137,16 @@ export function createPicker(options: { onChosen: () => void; onAdded: (project:
     }
   }
 
-  button.addEventListener("click", () => (menu.hidden ? open() : close()));
-  button.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-    e.preventDefault();
-    e.stopPropagation();
-    open();
-  });
-  menu.addEventListener("keydown", (e) => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (step) {
-      const all = items();
-      const row = document.activeElement?.closest(".picker-item")?.querySelector<HTMLElement>("[role]");
-      const at = all.indexOf(row ?? (document.activeElement as HTMLElement));
-      all[(at + step + all.length) % all.length]?.focus();
-    } else if (e.key === "Escape") {
-      close();
-      button.focus();
-    } else if (e.key === "Backspace" || e.key === "Delete") {
-      const path = document.activeElement?.closest<HTMLElement>(".picker-item")?.dataset.path;
-      const project = projects.find((p) => p.path === path);
-      if (project?.saved) void remove(project);
-    } else return;
-    e.preventDefault();
-    e.stopPropagation();
-  });
-  root.addEventListener("focusout", (e) => {
-    // Без relatedTarget фокус ушёл из окна, например в системный выбор папки.
-    if (e.relatedTarget && !root.contains(e.relatedTarget as Node)) close();
-  });
-  document.addEventListener("pointerdown", (e) => {
-    if (!menu.hidden && !root.contains(e.target as Node)) close();
-  });
-
-  setHint(button, () => (menu.hidden && chosen ? { text: isClipped(button) ? chosen.name : "", dim: `${tilde(chosen.path)}, ⌘P` } : null));
+  setHint(button, () => (!menu.shown && chosen ? { text: isClipped(button) ? chosen.name : "", dim: `${tilde(chosen.path)}, ⌘P` } : null));
   renderButton();
-  return { root, update, open, add, choose, get chosen() { return chosen; }, get choosing() { return choosing; } };
+  return {
+    root: menu.root, update, open: menu.open, add, choose,
+    /** Чем запустили задачу: снимок подтвердит это чуть позже. */
+    remember({ path, provider }: Project) {
+      setProjects(projects.map((p) => (p.path === path ? { ...p, provider } : p)));
+      options.onProject(known());
+    },
+    get chosen() { return known(); },
+    get choosing() { return choosing; },
+  };
 }

@@ -1,5 +1,7 @@
 import { startTask } from "./api.ts";
 import type { ApiError, Project, Snapshot } from "./api.ts";
+import { createAgentPicker } from "./agent-picker.ts";
+import { el } from "./dom.ts";
 import { createEntry } from "./entry.ts";
 import { createPicker } from "./picker.ts";
 import { strings } from "./strings.ts";
@@ -23,7 +25,9 @@ export function createCompose(options: {
     entry.input.focus();
   }
 
+  const agent = createAgentPicker(() => entry.input.focus());
   const picker = createPicker({
+    onProject: agent.show,
     onChosen() {
       if (beginning) entry.status("");
       beginning = null;
@@ -33,7 +37,7 @@ export function createCompose(options: {
     onError: (message) => entry.status(message, "error"),
   });
   const entry = createEntry({
-    lead: picker.root,
+    lead: el("div", { className: "leads" }, picker.root, agent.root),
     label: strings.newTask,
     placeholder: strings.newTask,
     submitLabel: strings.start,
@@ -41,19 +45,22 @@ export function createCompose(options: {
     hint: "⌘N",
     async onSubmit(text) {
       awaited = null;
-      const project = picker.chosen;
-      if (!project) {
+      const { chosen } = picker;
+      if (!chosen) {
         entry.status(strings.noProject, "error");
         picker.open();
         return false;
       }
+      const project = { ...chosen, provider: agent.of(chosen) };
       try {
-        awaited = await startTask(project.path, text);
+        awaited = await startTask(project.path, text, project.provider);
+        agent.release(project);
+        picker.remember(project);
         entry.status(strings.started(project.name));
         return true;
       } catch (error) {
         if ((error as ApiError)?.code !== "untrusted") throw error;
-        entry.status(strings.untrusted(project.name), "plain", {
+        entry.status(strings.untrusted(project.name, strings.providers[project.provider]), "plain", {
           label: strings.openTerminal,
           run: () => options.onTrust(project),
         });
@@ -70,8 +77,9 @@ export function createCompose(options: {
     openPicker: picker.open,
     addProject: () => void picker.add(),
     begin,
-    /** Проект тот же, для которого спрашивали доверие, даже если выбор с тех пор сменили. */
+    /** Проект и агент те же, для которых спрашивали доверие, даже если выбор с тех пор сменили. */
     sendAgain(project: Project) {
+      agent.pick(project);
       picker.choose(project);
       return entry.submit();
     },
@@ -81,6 +89,7 @@ export function createCompose(options: {
       return picker.choosing;
     },
     update(snapshot: Snapshot) {
+      agent.update(snapshot.providers);
       picker.update(snapshot);
       const started = awaited && snapshot.cards.find((c) => c.shortId === awaited);
       if (started) {

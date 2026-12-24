@@ -4,7 +4,7 @@ import type { Activity, Card, Snapshot } from "./api.ts";
 import { askerName, arrangeHome, groupProjects, subject, toneOf } from "./projects.ts";
 
 const card = (id: string, projectPath: string, group: Card["group"], more: Partial<Card> = {}): Card => ({
-  id, shortId: id, project: projectPath.split("/").at(-1)!, projectPath, name: `задача ${id}`, kind: "background",
+  id, provider: "claude", shortId: id, project: projectPath.split("/").at(-1)!, projectPath, name: `задача ${id}`, kind: "background",
   alive: true, startedAt: 0, since: 0, group,
   phase: group === "waiting" ? { kind: "waiting", reason: "answer" } : { kind: group === "working" ? "working" : group === "review" ? "done" : "idle" },
   ...more,

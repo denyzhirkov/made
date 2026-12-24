@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    path::Path,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU32, Ordering},
         mpsc, Arc, Mutex, MutexGuard,
@@ -16,10 +16,10 @@ use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, Master
 
 use crate::{error::Result, shell_env};
 
-pub struct Program<'a> {
-    pub bin: &'a Path,
+pub struct Program {
+    pub bin: PathBuf,
     pub args: Vec<String>,
-    pub cwd: &'a Path,
+    pub cwd: PathBuf,
 }
 
 struct Open {
@@ -52,9 +52,9 @@ type Spawned = (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>);
 
 fn spawn(program: &Program, cols: u16, rows: u16) -> Result<Spawned> {
     let pair = native_pty_system().openpty(size(cols, rows))?;
-    let mut cmd = CommandBuilder::new(program.bin);
+    let mut cmd = CommandBuilder::new(&program.bin);
     cmd.args(&program.args);
-    cmd.cwd(program.cwd);
+    cmd.cwd(&program.cwd);
     cmd.env_clear();
     for (k, v) in shell_env::vars() {
         cmd.env(k, v);
@@ -219,11 +219,11 @@ pub fn plain(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn sh(script: &str) -> Program<'static> {
+    fn sh(script: &str) -> Program {
         Program {
-            bin: Path::new("/bin/sh"),
+            bin: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
-            cwd: Path::new("/"),
+            cwd: "/".into(),
         }
     }
 

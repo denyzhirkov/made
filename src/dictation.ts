@@ -298,7 +298,7 @@ export function createDictation(options: {
       if (entry) {
         entry.root.prepend(note);
         entry.input.after(bar);
-        entry.root.append(mic);
+        entry.well.append(mic);
       } else {
         foot.replaceChildren(note, bar);
         root.append(foot);

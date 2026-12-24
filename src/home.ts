@@ -32,12 +32,17 @@ interface Actions {
 /** «и ещё 2 сессии»: капля одна на проект, а сессий в ней может быть несколько. */
 const others = ({ cards }: ProjectGroup) => (cards.length > 1 ? `, ${strings.andMore(plural(cards.length - 1, strings.sessionCount))}` : "");
 
+/** Claude не подписываем: это обычный случай. */
+const byline = ({ lead }: ProjectGroup) => (lead.provider === "claude" ? "" : strings.providers[lead.provider]);
+
 function createField(path: string, { onOpen, onReview }: Actions): Item {
   let project: ProjectGroup;
   const drop = createDrop(path, "idle");
   const name = el("span", { className: "n el" });
   const about = el("span", { className: "s" });
-  const meta = el("span", { className: "m num" });
+  const state = el("span");
+  const by = el("span", { className: "by" });
+  const meta = el("span", { className: "m num" }, state, el("span", { className: "visually-hidden", textContent: ", " }), by);
   const open = el("button", { type: "button", className: "open", onclick: () => onOpen(project.lead.id) }, drop, name, about, meta);
   const review = el("button", { type: "button", className: "lk review", textContent: strings.reviewed, onclick: () => onReview(project.lead.id) });
   const root = el("li", { className: "pj" }, open, review);
@@ -56,12 +61,13 @@ function createField(path: string, { onOpen, onReview }: Actions): Item {
       setDrop(drop, path, next.tone, next.live);
       setText(name, next.name);
       setText(about, reveal(subject(next.lead, snapshot.activity[next.lead.id])) || strings.untitled);
+      setText(by, byline(next));
       open.dataset.id = next.lead.id;
       root.classList.toggle("hot", next.tone === "hot");
       root.classList.toggle("bad", next.tone === "bad");
       review.hidden = next.lead.group !== "review";
     },
-    tick: (now) => setText(meta, phrase(project.lead, now) + others(project)),
+    tick: (now) => setText(state, phrase(project.lead, now) + others(project)),
   };
 }
 
@@ -81,7 +87,7 @@ function createQuiet(path: string, { onOpen }: Actions): Item {
       setDrop(drop, path, next.tone, next.live);
       open.dataset.id = next.lead.id;
     },
-    tick: (now) => setText(text, `${project.name}, ${phrase(project.lead, now)}`),
+    tick: (now) => setText(text, [project.name, phrase(project.lead, now), byline(project)].filter(Boolean).join(", ")),
   };
 }
 
@@ -107,7 +113,8 @@ export function createHome(actions: Actions) {
   const heroDrop = createDrop("all", "idle");
   const heroName = el("button", { type: "button", className: "open name" });
   const heroState = el("span", { className: "num" });
-  const heroWho = el("p", { className: "who" }, heroName, heroState);
+  const heroBy = el("span", { className: "by" });
+  const heroWho = el("p", { className: "who" }, heroName, heroState, heroBy);
   const slot = createAskSlot(true);
   const title = el("h1", { className: "q" });
   const about = el("p", { className: "cmd" });
@@ -166,6 +173,7 @@ export function createHome(actions: Actions) {
       const activity = snapshot.activity[card.id];
       setDrop(heroDrop, lead.path, "hot", lead.live);
       setText(heroName, lead.name);
+      setText(heroBy, byline(lead));
       heroName.dataset.path = lead.path;
       heroName.dataset.id = card.id;
       const known = slot.show(placeOf(lead, card), activity?.asks ?? [], (id) => askerName(activity, id), openHero);

@@ -58,6 +58,8 @@ interface Place {
   live: number;
   from: string | undefined;
   clip: DOMRect | null;
+  /** Прокручиваемая область, в которой стоит капля. */
+  holder: HTMLElement | null;
 }
 interface Drop {
   place: Place;
@@ -95,6 +97,7 @@ export function createDrops(stage: HTMLElement, canvas: HTMLCanvasElement) {
   const drops = new Map<string, Drop>();
   let gl: WebGL2RenderingContext | null = null;
   let uniforms: Record<string, WebGLUniformLocation | null> = {};
+  const scrolled = new WeakMap<Element, number>();
   let area = { x: 0, y: 0, width: 0, height: 0 };
   let dirty = true;
   let frameId = 0;
@@ -122,13 +125,18 @@ export function createDrops(stage: HTMLElement, canvas: HTMLCanvasElement) {
   /** Где сейчас стоят капли открытого экрана. */
   function measure(origin: DOMRect) {
     const clips = new Map<Element, DOMRect>();
+    const shifts = new Map<Element, number>();
     const seen = new Set<string>();
     const capsule = document.body.dataset.m === "cap";
     for (const node of stage.querySelectorAll<HTMLElement>(`.view[data-view="${document.body.dataset.m}"] .drop`)) {
       const box = node.getBoundingClientRect();
       if (!box.width) continue;
-      const holder = capsule ? null : node.closest("[data-clip]");
-      if (holder && !clips.has(holder)) clips.set(holder, holder.getBoundingClientRect());
+      const holder = capsule ? null : node.closest<HTMLElement>("[data-clip]");
+      if (holder && !clips.has(holder)) {
+        clips.set(holder, holder.getBoundingClientRect());
+        shifts.set(holder, (scrolled.get(holder) ?? holder.scrollTop) - holder.scrollTop);
+        scrolled.set(holder, holder.scrollTop);
+      }
       const key = node.dataset.drop!;
       const place: Place = {
         x: box.left - origin.left + box.width / 2,
@@ -138,10 +146,14 @@ export function createDrops(stage: HTMLElement, canvas: HTMLCanvasElement) {
         live: Math.min(Number(node.dataset.live), MAX_BLOBS - 1),
         from: node.dataset.from,
         clip: (holder && clips.get(holder)) ?? null,
+        holder,
       };
       seen.add(key);
       const drop = drops.get(key);
       if (drop) {
+        // Прокрутка несёт каплю вместе с текстом, пружина только для настоящих перемещений.
+        const shift = holder && drop.place.holder === holder ? shifts.get(holder)! : 0;
+        if (shift) for (const b of drop.blobs) b.y.at += shift;
         drop.place = place;
         drop.present = true;
         continue;
@@ -310,6 +322,22 @@ export function createDrops(stage: HTMLElement, canvas: HTMLCanvasElement) {
     schedule(0);
   }
 
+  /**
+   * Сам WebKit прокручивает страницу мимо скрипта, и холст отстаёт от текста на кадр.
+   * Прокрутка отсюда попадает в тот же кадр, что и капли.
+   */
+  function carry(e: WheelEvent) {
+    const target = e.target as Element;
+    const holder = target.closest("[data-clip]");
+    if (!holder || e.defaultPrevented || e.ctrlKey || !e.deltaY) return;
+    for (let node = target; node !== holder; node = node.parentElement!) {
+      const room = e.deltaY > 0 ? node.scrollHeight - node.clientHeight - node.scrollTop : node.scrollTop;
+      if (room >= 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return;
+    }
+    e.preventDefault();
+    holder.scrollTop += e.deltaY;
+  }
+
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
     gl = null;
@@ -322,6 +350,7 @@ export function createDrops(stage: HTMLElement, canvas: HTMLCanvasElement) {
   });
   calm.addEventListener("change", wake);
   stage.addEventListener("scroll", wake, { capture: true, passive: true });
+  stage.addEventListener("wheel", carry, { passive: false });
   stage.addEventListener("transitionend", wake);
   new ResizeObserver(wake).observe(stage);
   const watcher = new MutationObserver(wake);

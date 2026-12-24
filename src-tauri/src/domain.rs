@@ -8,6 +8,23 @@ use serde::{Deserialize, Serialize};
 /// Опрос отстаёт от хуков: за это время состояние в CLI успевает обновиться.
 pub const SETTLE: i64 = 2_000;
 
+/// Агент, который ведёт сессию.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
@@ -40,6 +57,7 @@ pub enum Kind {
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
+    pub provider: Provider,
     /// Есть только у фоновых сессий.
     pub short_id: Option<String>,
     pub project: String,
@@ -217,6 +235,25 @@ impl Tracker {
         changes
     }
 
+    /// Ответили не все агенты: память о сессиях вне списка остаётся, кроме `gone`,
+    /// о которых точно известно, что их больше нет.
+    pub fn update_partial(
+        &mut self,
+        sessions: &[Session],
+        gone: &HashSet<String>,
+        asks: &Asks,
+        polled_at: i64,
+        now: i64,
+    ) -> Vec<Change> {
+        let (memory, announced) = (self.memory.clone(), self.announced.clone());
+        let changes = self.update(sessions, asks, polled_at, now);
+        for (id, m) in memory.into_iter().filter(|(id, _)| !gone.contains(id)) {
+            self.memory.entry(id).or_insert(m);
+        }
+        self.announced.extend(announced);
+        changes
+    }
+
     pub fn mark_reviewed(&mut self, id: &str) {
         if let Some(m) = self.memory.get_mut(id) {
             m.needs_review = false;
@@ -278,25 +315,44 @@ pub struct Project {
     pub path: String,
     pub name: String,
     pub saved: bool,
+    /// Чем запускали здесь задачу в последний раз.
+    pub provider: Provider,
 }
 
 impl Project {
-    pub fn new(path: &str, saved: bool) -> Self {
-        let name = path.rsplit('/').next().unwrap_or(path);
+    pub fn new(path: &str, saved: bool, launched: &HashMap<String, Provider>) -> Self {
         Self {
             path: path.into(),
-            name: name.into(),
+            name: project_name(path).into(),
             saved,
+            provider: launched.get(path).copied().unwrap_or(Provider::Claude),
         }
     }
 }
 
+/// Проект сессии: рабочие копии относятся к своей основной папке.
+pub fn project_path(cwd: &str) -> &str {
+    let root = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
+    root.trim_end_matches('/')
+}
+
+pub fn project_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// Добавленные вручную проекты и проекты текущих сессий, по имени.
-pub fn projects(saved: &[String], sessions: &[Session]) -> Vec<Project> {
-    let mut all: Vec<_> = saved.iter().map(|p| Project::new(p, true)).collect();
+pub fn projects(
+    saved: &[String],
+    sessions: &[Session],
+    launched: &HashMap<String, Provider>,
+) -> Vec<Project> {
+    let mut all: Vec<_> = saved
+        .iter()
+        .map(|p| Project::new(p, true, launched))
+        .collect();
     for s in sessions {
         if !s.project_path.is_empty() && !all.iter().any(|p| p.path == s.project_path) {
-            all.push(Project::new(&s.project_path, false));
+            all.push(Project::new(&s.project_path, false, launched));
         }
     }
     all.sort_by_key(|p| (p.name.to_lowercase(), p.path.clone()));
@@ -310,6 +366,7 @@ mod tests {
     fn s(id: &str, phase: Phase) -> Session {
         Session {
             id: id.into(),
+            provider: Provider::Claude,
             short_id: None,
             project: "p".into(),
             project_path: "/p".into(),
@@ -324,6 +381,12 @@ mod tests {
 
     fn group_of(t: &Tracker, x: &Session) -> Group {
         t.cards(std::slice::from_ref(x), &Asks::default())[0].group
+    }
+
+    #[test]
+    fn worktree_belongs_to_its_project() {
+        assert_eq!(project_path("/p/app/.claude/worktrees/fix"), "/p/app");
+        assert_eq!(project_path("/p/app/"), "/p/app");
     }
 
     #[test]
@@ -433,7 +496,7 @@ mod tests {
         let saved = ["/z/beta".to_string(), "/p".to_string()];
         let mut other = s("a", Phase::Idle);
         other.project_path = "/x/Alpha".into();
-        let all = projects(&saved, &[s("b", Phase::Idle), other]);
+        let all = projects(&saved, &[s("b", Phase::Idle), other], &HashMap::new());
         let got: Vec<_> = all.iter().map(|p| (p.name.as_str(), p.saved)).collect();
         assert_eq!(got, [("Alpha", false), ("beta", true), ("p", true)]);
     }

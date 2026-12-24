@@ -1,4 +1,4 @@
-import type { Card, Project, Snapshot } from "./api.ts";
+import type { Card, Project, Provider, Snapshot } from "./api.ts";
 
 /** Ждёт человека прямо сейчас. Без процесса ждать некому: такая сессия, скорее всего, брошена. */
 export const isAsking = (card: Card) => card.group === "waiting" && card.alive;
@@ -51,6 +51,10 @@ export function settleProject(
 ): Project | null {
   return chosen ?? projects.find((p) => p.path === remembered) ?? (loaded ? (projects[0] ?? null) : null);
 }
+
+/** Агента могли удалить с этого Mac: тогда первый из оставшихся. */
+export const settleProvider = (wanted: Provider, providers: Provider[]): Provider =>
+  providers.includes(wanted) ? wanted : (providers[0] ?? wanted);
 
 export type Direction = "left" | "right" | "up" | "down";
 

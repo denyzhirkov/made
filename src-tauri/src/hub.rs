@@ -1,7 +1,5 @@
-//! Локальный сервер хуков: принимает события, держит запросы, пока человек
-//! не решит, и помнит, что делает каждая сессия.
-//!
-//! Токен даёт право только присылать события. Решения приходят из окна.
+//! Принимает события агентов, держит запросы, пока человек не решит, и помнит,
+//! что делает каждая сессия. Формат событий знают адаптеры.
 
 use crate::strings::t;
 use std::{
@@ -13,34 +11,22 @@ use std::{
     time::Duration,
 };
 
-use axum::{
-    body::{to_bytes, HttpBody},
-    extract::{Request, State as Shared},
-    http::{header::AUTHORIZATION, StatusCode},
-    routing::post,
-    Router,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::{net::TcpListener, sync::oneshot, time::sleep};
+use tokio::sync::oneshot;
 
 use crate::{
-    activity::{Activity, Event, EventKind, Live},
+    activity::{Activity, Event, EventKind, Live, Source},
     domain::{Asks, Kind, Session},
     error::Result,
     hook_settings::Endpoint,
-    hooks::{self, Source},
     monitor::now_ms,
+    steps,
 };
 
-/// Событие несёт содержимое файлов целиком, но в разумных пределах.
-const MAX_BODY: usize = 16 * 1024 * 1024;
-/// Запрос показывается целиком, а огромный удобнее прочитать в терминале.
-const MAX_REQUEST: usize = 128 * 1024;
 /// Удержанных соединений всего и на сессию. Остальные решает терминал.
 const MAX_HELD: usize = 64;
 const MAX_HELD_BY_SESSION: usize = 16;
-const RETRY: Duration = Duration::from_secs(5);
 /// Новая сессия присылает события раньше, чем попадает в опрос.
 const UNLISTED: i64 = 10_000;
 fn gone() -> &'static str {
@@ -109,10 +95,26 @@ impl Signal {
     }
 }
 
+/// Что решил человек. Каждый адаптер переводит это в формат своего агента.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decision {
+    Verdict {
+        allow: bool,
+        message: Option<String>,
+    },
+    /// В порядке вопросов, по одному на каждый.
+    Answers(Vec<String>),
+}
+
+/// Передаёт решение агенту. `Ok` значит, что оно дошло. Вызывается без блокировки.
+pub type Deliver = Box<dyn FnOnce(Decision) -> Result<()> + Send>;
+
 struct Waiter {
     id: u64,
     session: String,
-    reply: oneshot::Sender<String>,
+    deliver: Deliver,
+    /// Держит соединение. Их число ограничено.
+    connected: bool,
 }
 
 #[derive(Default)]
@@ -120,6 +122,8 @@ struct State {
     live: HashMap<String, Live>,
     /// Удержанные соединения по запросам. Копия события ждёт вместе с первым.
     waiters: HashMap<String, Vec<Waiter>>,
+    /// Решения в пути: агент их ещё не подтвердил.
+    sending: HashSet<String>,
     unsaved: HashSet<String>,
     next: u64,
     error: Option<String>,
@@ -142,7 +146,7 @@ impl State {
 
     /// Считает соединения и записи, оставшиеся после обрыва или передачи терминалу.
     fn has_room(&self, session: &str) -> bool {
-        let held = self.waiters.values().flatten();
+        let held = self.waiters.values().flatten().filter(|w| w.connected);
         let lost = self.live.iter().map(|(id, l)| (id, l.lost().len()));
         let (mut all, mut own) = (0, 0);
         for (id, n) in held.map(|w| (&w.session, 1)).chain(lost) {
@@ -152,8 +156,8 @@ impl State {
         all < MAX_HELD && own < MAX_HELD_BY_SESSION
     }
 
-    /// Отпускает соединения, чьи запросы закрылись: пустой ответ оставляет
-    /// решение за терминалом.
+    /// Отпускает соединения, чьи запросы закрылись: без решения они
+    /// остаются за терминалом.
     fn release_closed(&mut self) {
         let live = &self.live;
         self.waiters
@@ -162,7 +166,7 @@ impl State {
 }
 
 pub struct Hub {
-    config: Config,
+    pub config: Config,
     state: Mutex<State>,
     pub changed: Signal,
 }
@@ -192,7 +196,7 @@ impl Hub {
         self.lock().error.clone()
     }
 
-    fn set_error(&self, error: Option<String>) {
+    pub fn set_error(&self, error: Option<String>) {
         self.lock().error = error;
         self.changed.raise();
     }
@@ -240,13 +244,54 @@ impl Hub {
         }
     }
 
-    fn receive(self: &Arc<Self>, event: Event) -> Option<Held> {
+    /// `Some`, если агент должен дождаться решения человека.
+    pub fn receive(self: &Arc<Self>, event: Event) -> Option<Held> {
+        let (reply, answer) = oneshot::channel();
+        let deliver = move |decision| reply.send(decision).map_err(|_| gone().into());
+        let (ask, id) = self.take(event, Box::new(deliver), true)?;
+        Some(Held {
+            hub: self.clone(),
+            ask,
+            id,
+            answer,
+        })
+    }
+
+    /// Запрос, о судьбе которого агент сообщает сам: до `withdraw` или решения он открыт.
+    /// Без `deliver` ответить можно только в терминале. Возвращает номер запроса.
+    pub fn request(&self, event: Event, deliver: Option<Deliver>) -> Option<String> {
+        let here = deliver.is_some();
+        let deliver = deliver.unwrap_or(Box::new(|_| Err(gone().into())));
+        let (ask, id) = self.take(event, deliver, false)?;
+        if !here {
+            self.left(&ask, id);
+        }
+        Some(ask)
+    }
+
+    /// Запрос закрыт не отсюда: ответили в другом месте или он больше не нужен.
+    pub fn withdraw(&self, ask: &str) {
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        state.waiters.remove(ask);
+        for (id, live) in &mut state.live {
+            if live.waits().any(|w| w.id == ask) {
+                live.decided(ask, false, now_ms());
+                state.unsaved.insert(id.clone());
+            }
+        }
+        drop(guard);
+        self.changed.raise();
+    }
+
+    fn take(&self, event: Event, deliver: Deliver, connected: bool) -> Option<(String, u64)> {
         let now = now_ms();
         let mut state = self.lock();
         state.next += 1;
         let number = state.next;
         let session = event.session.clone();
-        if matches!(event.kind, EventKind::Permission { .. }) && !state.has_room(&session) {
+        let holds = connected && matches!(event.kind, EventKind::Permission { .. });
+        if holds && !state.has_room(&session) {
             return None;
         }
         let live = state
@@ -256,28 +301,32 @@ impl Hub {
         let ask = live.apply(event, &format!("{now}-{number}"), now);
         state.unsaved.insert(session.clone());
         state.release_closed();
-        let held = ask.map(|ask| {
-            let (reply, answer) = oneshot::channel();
+        if let Some(ask) = &ask {
             let waiter = Waiter {
                 id: number,
                 session,
-                reply,
+                deliver,
+                connected,
             };
             state.waiters.entry(ask.clone()).or_default().push(waiter);
-            Held {
-                hub: self.clone(),
-                ask,
-                id: number,
-                answer,
-            }
-        });
+        }
         drop(state);
         self.changed.raise();
-        held
+        ask.map(|ask| (ask, number))
     }
 
     /// Сверка со свежим списком сессий. Опрос начался в `polled_at`.
     pub fn sync(&self, sessions: &[Session], polled_at: i64) {
+        self.reconcile(sessions, |_| true, polled_at);
+    }
+
+    /// Ответили не все агенты: сессии вне списка не трогаем, кроме `gone`, о которых
+    /// точно известно, что их больше нет.
+    pub fn sync_partial(&self, sessions: &[Session], gone: &HashSet<String>, polled_at: i64) {
+        self.reconcile(sessions, |id| gone.contains(id), polled_at);
+    }
+
+    fn reconcile(&self, sessions: &[Session], absent: impl Fn(&str) -> bool, polled_at: i64) {
         let mut guard = self.lock();
         let state = &mut *guard;
         let listed: HashMap<_, _> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -285,6 +334,7 @@ impl Hub {
         state.live.retain(|id, live| {
             let (touched, keep) = match listed.get(id.as_str()) {
                 Some(s) => (live.sync(s.phase, &s.project_path, polled_at), true),
+                None if !absent(id) => (false, true),
                 None => {
                     let gone = live.last() + UNLISTED < polled_at;
                     (gone, !gone)
@@ -303,24 +353,35 @@ impl Hub {
         }
     }
 
-    /// Успех значит, что решение ушло в Claude Code. Если на запрос главного агента или
+    /// Успех значит, что решение ушло агенту. Если на запрос главного агента или
     /// субагента на переднем плане только что ответили в терминале, а опрос этого ещё не
-    /// заметил, Claude Code такое решение молча отбросит: узнать об этом нечем.
+    /// заметил, агент такое решение молча отбросит: узнать об этом нечем.
     pub fn decide(&self, ask: &str, allow: bool, message: Option<&str>) -> Result<()> {
         self.reply(ask, allow, |tool, _| {
-            if allow && tool == crate::steps::QUESTION_TOOL {
+            if allow && tool == steps::QUESTION_TOOL {
                 return Err("Это вопрос, на него нужен ответ".into());
             }
-            Ok(hooks::decision(allow, message))
+            Ok(Decision::Verdict {
+                allow,
+                message: message.map(Into::into),
+            })
         })
     }
 
     pub fn answer(&self, ask: &str, answers: &[String]) -> Result<()> {
         self.reply(ask, true, |tool, input| {
-            if tool != crate::steps::QUESTION_TOOL {
+            if tool != steps::QUESTION_TOOL {
                 return Err("Это запрос разрешения, а не вопрос".into());
             }
-            hooks::answers(input, answers)
+            let asked = steps::questions(input).len();
+            if asked != answers.len() || answers.iter().any(|a| a.trim().is_empty()) {
+                return Err(t(
+                    "Нужен ответ на каждый вопрос",
+                    "Every question needs an answer",
+                )
+                .into());
+            }
+            Ok(Decision::Answers(answers.to_vec()))
         })
     }
 
@@ -328,24 +389,33 @@ impl Hub {
         &self,
         ask: &str,
         allowed: bool,
-        body: impl FnOnce(&str, &Value) -> Result<String>,
+        decision: impl FnOnce(&str, &Value) -> Result<Decision>,
     ) -> Result<()> {
         let mut state = self.lock();
+        if state.sending.contains(ask) {
+            return Err(t("Ответ уже отправляется", "The answer is already on its way").into());
+        }
         let found = state
             .live
             .iter_mut()
             .find(|(_, live)| live.request(ask).is_some());
         let (session, live) = found.ok_or_else(gone)?;
         let (tool, input) = live.request(ask).ok_or_else(gone)?;
-        let body = body(tool, input)?;
+        let decision = decision(tool, input)?;
         let session = session.clone();
         let waiters = state.waiters.remove(ask).unwrap_or_default();
-        let mut delivered = false;
+        state.sending.insert(ask.into());
+        // Агент может подтверждать решение событием, а событиям нужна эта же блокировка.
+        drop(state);
+        let mut result = Err(gone().into());
         for w in waiters {
-            delivered |= w.reply.send(body.clone()).is_ok();
+            let sent = (w.deliver)(decision.clone());
+            result = result.or(sent);
         }
+        let mut state = self.lock();
+        state.sending.remove(ask);
         if let Some(live) = state.live.get_mut(&session) {
-            if delivered {
+            if result.is_ok() {
                 live.decided(ask, allowed, now_ms());
             } else {
                 live.disconnected(ask, now_ms());
@@ -354,16 +424,15 @@ impl Hub {
         state.unsaved.insert(session);
         drop(state);
         self.changed.raise();
-        if delivered {
-            Ok(())
-        } else {
-            Err(gone().into())
-        }
+        result
     }
 
     /// Соединение закрылось само: вышло время, сессия завершилась или ответ ушёл.
     fn left(&self, ask: &str, id: u64) {
         let mut state = self.lock();
+        if state.sending.contains(ask) {
+            return;
+        }
         if let Some(waiters) = state.waiters.get_mut(ask) {
             waiters.retain(|w| w.id != id);
             if !waiters.is_empty() {
@@ -396,7 +465,7 @@ impl Hub {
         self.lock().unsaved.extend(ids);
     }
 
-    /// Перед выходом: удержанные запросы получают пустой ответ, и решение
+    /// Перед выходом: удержанные запросы отпускаем без решения, и оно
     /// остаётся за терминалом.
     pub fn release_all(&self) {
         self.lock().waiters.clear();
@@ -404,16 +473,17 @@ impl Hub {
 }
 
 /// Удержанный запрос. Если соединение оборвётся, `Drop` снимет его с учёта.
-struct Held {
+pub struct Held {
     hub: Arc<Hub>,
     ask: String,
     id: u64,
-    answer: oneshot::Receiver<String>,
+    answer: oneshot::Receiver<Decision>,
 }
 
 impl Held {
-    async fn wait(mut self) -> String {
-        (&mut self.answer).await.unwrap_or_default()
+    /// `None`: запрос отпущен без решения, спросить должен сам агент.
+    pub async fn wait(mut self) -> Option<Decision> {
+        (&mut self.answer).await.ok()
     }
 }
 
@@ -423,78 +493,13 @@ impl Drop for Held {
     }
 }
 
-/// Слушает сохранённый порт. Если он занят, ждёт именно его: на другом порту
-/// уже запущенные сессии MADE не найдут.
-pub async fn serve(hub: Arc<Hub>) {
-    let port = hub.config.port;
-    loop {
-        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
-            Ok(listener) => {
-                hub.set_error(None);
-                let _ = axum::serve(listener, router(hub.clone())).await;
-            }
-            Err(e) => hub.set_error(Some(format!(
-                "Порт {port} для событий Claude Code недоступен: {e}"
-            ))),
-        }
-        sleep(RETRY).await;
-    }
-}
-
-fn router(hub: Arc<Hub>) -> Router {
-    let routes = Source::ALL
-        .into_iter()
-        .fold(Router::new(), |router, source| {
-            let handler = move |hub, request| receive(hub, source, request);
-            router.route(&source.path(), post(handler))
-        });
-    routes.with_state(hub)
-}
-
-async fn receive(
-    Shared(hub): Shared<Arc<Hub>>,
-    source: Source,
-    request: Request,
-) -> (StatusCode, String) {
-    if !authorized(&request, &hub.config.token) {
-        return (StatusCode::UNAUTHORIZED, String::new());
-    }
-    // О размере клиент сообщает заранее, лишнее не читаем вовсе.
-    if request.body().size_hint().lower() > MAX_BODY as u64 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, String::new());
-    }
-    let Ok(body) = to_bytes(request.into_body(), MAX_BODY).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, String::new());
-    };
-    // Незнакомое событие тоже принято: Claude Code не должен видеть ошибку.
-    let held = hooks::parse(&body, source)
-        .filter(|e| body.len() <= MAX_REQUEST || !matches!(e.kind, EventKind::Permission { .. }))
-        .and_then(|event| hub.receive(event));
-    drop(body);
-    let reply = match held {
-        Some(held) => held.wait().await,
-        None => String::new(),
-    };
-    (StatusCode::OK, reply)
-}
-
-fn authorized(request: &Request, token: &str) -> bool {
-    let header = request.headers().get(AUTHORIZATION);
-    header
-        .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "))
-        .is_some_and(|given| same_secret(given, token.as_bytes()))
-}
-
-/// Время сравнения не зависит от того, сколько байтов совпало.
-fn same_secret(a: &[u8], b: &[u8]) -> bool {
-    let difference = a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y));
-    a.len() == b.len() && std::hint::black_box(difference) == 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Phase;
+    use crate::{
+        domain::{Phase, Provider},
+        hook_server::{serve, MAX_BODY},
+    };
     use std::{io::Write, net::TcpStream, thread, time::Instant};
 
     const HAND_OVER: i64 = 180_000;
@@ -605,7 +610,9 @@ mod tests {
         let hub = hub();
         let (c, ask) = held(&hub, "PermissionRequest:AskUserQuestion");
         assert!(hub.decide(&ask, true, None).is_err());
-        assert!(hub.answer(&ask, &[]).is_err());
+        for wrong in [&[][..], &[" ".into()], &["Red".into(), "Blue".into()]] {
+            assert!(hub.answer(&ask, wrong).is_err());
+        }
         hub.answer(&ask, &["Red".into()]).unwrap();
         let body: Value = serde_json::from_str(&read(c).1).unwrap();
         let input = &body["hookSpecificOutput"]["decision"]["updatedInput"];
@@ -690,6 +697,7 @@ mod tests {
         let id = "00000001-0000-4000-8000-000000000001";
         Session {
             id: id.into(),
+            provider: Provider::Claude,
             short_id: None,
             project: "demo".into(),
             project_path: "/p".into(),
@@ -791,7 +799,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("made-settings-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let hub = hub();
-        let open = || Monitor::new(Store::open(&path).unwrap(), hub.clone(), "".into()).unwrap();
+        let open = || Monitor::new(Store::open(&path).unwrap(), hub.clone(), vec![]).unwrap();
         let monitor = open();
         let minutes = |m: &Monitor| {
             json!(m.snapshot())["settings"]["handoverMinutes"]
@@ -845,6 +853,88 @@ mod tests {
             }
         }
         assert_eq!(records(), MAX_HELD_BY_SESSION);
+    }
+
+    fn event(session: usize, n: usize) -> Event {
+        Event {
+            session: format!("s{session}"),
+            cwd: "/p".into(),
+            agent: None,
+            source: Source::Server,
+            kind: EventKind::Permission {
+                tool: "Bash".into(),
+                input: serde_json::json!({ "command": format!("rm {n}") }),
+            },
+        }
+    }
+
+    fn quiet() -> Hub {
+        Hub::new(Config::generate().unwrap(), HashMap::new())
+    }
+
+    #[test]
+    fn decision_is_sent_once_and_closes_the_ask_only_when_confirmed() {
+        let hub = quiet();
+        for confirmed in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let deliver = move |decision| {
+                tx.send(decision).unwrap();
+                wait.recv().unwrap();
+                match confirmed {
+                    true => Ok(()),
+                    false => Err("связь оборвалась".into()),
+                }
+            };
+            let n = confirmed.into();
+            let ask = hub.request(event(n, 0), Some(Box::new(deliver))).unwrap();
+            thread::scope(|s| {
+                let first = s.spawn(|| hub.decide(&ask, true, None));
+                assert!(matches!(
+                    rx.recv().unwrap(),
+                    Decision::Verdict { allow: true, .. }
+                ));
+                // Пока ответ в пути, второго не будет, но запрос ещё виден.
+                assert!(hub.decide(&ask, false, None).is_err());
+                assert!(hub.is_waiting(&ask));
+                go.send(()).unwrap();
+                assert_eq!(first.join().unwrap().is_ok(), confirmed);
+            });
+            assert_eq!(hub.is_waiting(&ask), !confirmed);
+        }
+    }
+
+    #[test]
+    fn withdrawn_ask_disappears_even_while_a_decision_is_on_its_way() {
+        let hub = Arc::new(quiet());
+        let ask = hub
+            .request(event(0, 0), Some(Box::new(|_| Ok(()))))
+            .unwrap();
+        hub.withdraw(&ask);
+        assert!(!hub.is_waiting(&ask) && hub.decide(&ask, true, None).is_err());
+
+        let (own, id) = (hub.clone(), Arc::new(Mutex::new(String::new())));
+        let known = id.clone();
+        let deliver = move |_| {
+            own.withdraw(&known.lock().unwrap());
+            Err(gone().into())
+        };
+        let ask = hub.request(event(0, 1), Some(Box::new(deliver))).unwrap();
+        id.lock().unwrap().clone_from(&ask);
+        assert!(hub.decide(&ask, true, None).is_err());
+        assert!(!hub.is_waiting(&ask));
+    }
+
+    #[test]
+    fn asks_without_a_connection_are_not_limited() {
+        let hub = quiet();
+        for n in 0..=MAX_HELD {
+            // Ответить на такой можно только в терминале, но он виден.
+            let ask = hub.request(event(0, n), None).unwrap();
+            assert!(hub.is_waiting(&ask) && hub.decide(&ask, true, None).is_err());
+        }
+        assert_eq!(hub.asks().open["s0"].len(), MAX_HELD + 1);
+        assert!(hub.lock().has_room("s0"));
     }
 
     #[test]

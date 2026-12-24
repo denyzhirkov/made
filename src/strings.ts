@@ -1,4 +1,4 @@
-import type { Task, VoiceModelId, WaitReason } from "./api.ts";
+import type { Provider, Task, VoiceModelId, WaitReason } from "./api.ts";
 import type { Headline } from "./state.ts";
 import { en } from "./strings.en.ts";
 
@@ -114,6 +114,10 @@ const ru = {
   askInTerminal: "Сам вопрос виден только в терминале этой сессии.",
   answerInYourTerminal: "Ответь в том терминале, где открыта эта сессия.",
 
+  providers: { claude: "Claude", codex: "Codex" } satisfies Record<Provider, string>,
+  agent: "Агент",
+  agentHint: "Кто возьмёт задачу",
+
   newTask: "Новая задача",
   start: "Запустить",
   starting: "Запускаю…",
@@ -130,7 +134,7 @@ const ru = {
 
   noTranscript: "Эту сессию остановили до первого ответа, продолжить её нельзя. Текст на месте.",
   sendToNew: "Отправить в новую сессию",
-  untrusted: (project: string) => `Claude ещё не доверяет папке ${project}. Подтверди это в терминале, текст задачи сохранён.`,
+  untrusted: (project: string, agent: string) => `${agent} ещё не доверяет папке ${project}. Подтверди это в терминале, текст задачи сохранён.`,
   openTerminal: "Открыть терминал",
   trustTitle: "Доверие к папке",
   sendAgain: "Отправить задачу ещё раз",
@@ -153,6 +157,8 @@ const ru = {
   replyPlaceholder: "Написать главному агенту",
   send: "Отправить",
   sending: "Отправляю…",
+  to: "Кому",
+  you: "Ты",
   sent: "Отправлено.",
   sentBusy: "Отправлено. Ответ появится здесь, когда агент закончит текущий ход.",
   stopFailed: (project: string, message: string) => `Сессия в ${project} не остановлена. ${message}`,
@@ -168,10 +174,11 @@ const ru = {
   goneShort: "нет в списке",
   interactiveGone: "Этой сессии больше нет в списке. Если ты перевёл её в фон, она теперь отдельная сессия проекта.",
   interactiveHint: ["Чтобы отвечать, останавливать и видеть терминал отсюда, набери в нём ", "/bg", ": сессия перейдёт в фон."],
+  codexInteractive: "Сессия Codex открыта в твоём терминале, ответить ей можно только там.",
   noHooks: "Сессия открыта в твоём терминале. MADE видит только её состояние и имя.",
   connectHooks: "Показывать шаги и вопросы",
   noSteps: "Шагов от этой сессии ещё не было.",
-  noShortId: "Claude не сообщил идентификатор этой сессии, поэтому управлять ей отсюда нельзя.",
+  noShortId: (agent: string) => `${agent} не сообщил идентификатор этой сессии, поэтому управлять ей отсюда нельзя.`,
 
   terminalLabel: "Терминал сессии",
   terminalOpening: "Открываю терминал…",

@@ -4,24 +4,24 @@
 
 # MADE
 
-**An ADE (agentic development environment) for macOS: run many Claude Code sessions at once.**
+**An ADE (agentic development environment) for macOS: run many Claude Code and Codex sessions at once.**
 See which agent is waiting for you, answer it in one click, get back to work.
 
 [Русский](README.ru.md) · [Website](https://denyzhirkov.github.io/made/) · [Changelog](CHANGELOG.md)
 
 </div>
 
-![MADE home screen: every Claude Code project is a drop, the orange one needs permission](site/images/home-en.webp)
+![MADE home screen: every project is a drop, the orange one needs permission](site/images/home-en.webp)
 
-When you run several [Claude Code](https://code.claude.com/docs) sessions in parallel, one of them is usually stuck on a question in a terminal tab you are not looking at. MADE is a small glass capsule on top of your windows that shows every project as a liquid drop. Orange means it needs you. Teal means it is working. Small drops circling around are its subagents, one drop each.
+When you run several [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex) sessions in parallel, one of them is usually stuck on a question in a terminal tab you are not looking at. MADE is a small glass capsule on top of your windows that shows every project as a liquid drop. Orange means it needs you. Teal means it is working. Small drops circling around are its subagents, one drop each.
 
 We used to work in an IDE, where you write the code. In an ADE agents write it, and you give tasks and make decisions. MADE is the window for that second job, next to your editor, not instead of it.
 
-MADE is not another agent. It is a shell over the Claude Code you already have: same login, same settings, same sessions.
+MADE is not another agent. It is a shell over the Claude Code and Codex you already have, with your own logins. Pick the agent when you start a task, and MADE remembers the choice for each project.
 
 ## What it does
 
-- **Shows who is waiting.** Permission requests and questions from all your sessions in one place, including sessions you started in your own terminal.
+- **Shows who is waiting.** Permission requests and questions from all your sessions in one place, including Claude Code sessions you started in your own terminal.
 - **Lets you answer right there.** A question pours out of its drop next to the capsule, with the options as buttons. No window switching.
 - **Shows the full command before you allow it.** Long commands have to be read to the end, and invisible characters are made visible.
 - **Tracks agents and subagents.** A live timeline of steps, the task list, changed files.
@@ -31,15 +31,16 @@ MADE is not another agent. It is a shell over the Claude Code you already have: 
 
 | A project | The capsule |
 | --- | --- |
-| ![Agent and subagent timeline, task list and changed files of one project](site/images/project-en.webp) | ![A question from Claude Code pouring out of a drop, with answer buttons](site/images/capsule-en.webp) |
+| ![Agent and subagent timeline, task list and changed files of one project](site/images/project-en.webp) | ![A question from an agent pouring out of a drop, with answer buttons](site/images/capsule-en.webp) |
 
 ## Safe by design
 
 - MADE never approves anything on its own. Every decision is yours.
-- It never reads, stores or asks for your Claude credentials. Login is handled by Claude Code itself.
+- It never reads, stores or asks for your credentials. Login is handled by Claude Code and Codex themselves.
 - No telemetry, no server of ours. The only thing it downloads is the speech model you choose. The local hook server listens on `127.0.0.1` only and requires a secret token.
 - Closing or crashing MADE does not stop background sessions.
-- To see sessions from your own terminal, MADE adds hooks to `~/.claude/settings.json`. It shows you the diff first, keeps a backup, and removes only its own lines when you disconnect.
+- Codex sessions started from MADE can write inside the project folder and the system temp folder. For anything beyond that Codex has to ask, and the question comes to you.
+- To see Claude Code sessions from your own terminal, MADE adds hooks to `~/.claude/settings.json`. It shows you the diff first, keeps a backup, and removes only its own lines when you disconnect.
 
 ## Install
 
@@ -47,6 +48,7 @@ There is no prebuilt download yet, so you build it yourself. You need:
 
 - macOS 11 or later (macOS 14 or later for voice). Built and tested on Apple silicon only.
 - [Claude Code](https://code.claude.com/docs), installed and logged in. Developed against version 2.1.358.
+- Optional: [Codex CLI](https://github.com/openai/codex), installed and logged in. Developed against version 0.180.0.
 - [Rust](https://rustup.rs), Node.js 22+, [pnpm](https://pnpm.io), CMake and Xcode Command Line Tools.
 
 ```sh
@@ -71,11 +73,11 @@ open ~/Applications/MADE.app
 
 ## FAQ
 
-**Is this a Claude Code GUI?** Yes, for managing sessions: start, watch, answer, continue. The agent itself is the regular Claude Code CLI.
+**Is this a Claude Code GUI?** Yes, for managing sessions: start, watch, answer, continue. The agent itself is the regular Claude Code CLI. The same goes for Codex.
 
-**Does it work with sessions from iTerm, Ghostty or the VS Code terminal?** Yes. Connect them in Settings → Sessions from your terminal. You can see their steps and answer their questions. To send new messages from MADE, move the session to the background with `/bg`.
+**Does it work with sessions from iTerm, Ghostty or the VS Code terminal?** With Claude Code, yes. Connect them in Settings → Sessions from your terminal. You can see their steps and answer their questions. To send new messages from MADE, move the session to the background with `/bg`. Codex sessions are visible only if you started them from MADE.
 
-**Does it work with other agents?** No, only Claude Code.
+**Which agents does it work with?** Claude Code and OpenAI Codex.
 
 **Does my voice leave the computer?** No. Audio is transcribed on your Mac and the recording is deleted right after.
 
@@ -96,4 +98,4 @@ Open `http://127.0.0.1:1420/?state=busy&open=home` after `pnpm dev`. Code commen
 
 [GPL-3.0](LICENSE). MADE links the [`tinyasr`](https://crates.io/crates/tinyasr) crate, which is GPL-3.0.
 
-MADE is an independent project. It is not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
+MADE is an independent project. It is not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic. Codex is a product of OpenAI.

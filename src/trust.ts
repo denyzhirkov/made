@@ -24,7 +24,7 @@ export function createTrust(project: Project, options: { onBack: () => void; onS
       createDrop(project.path, "idle"),
       el("div", { className: "names" },
         el("div", {}, el("h1", { className: "el", textContent: strings.trustTitle })),
-        el("p", { textContent: strings.untrusted(project.name) })),
+        el("p", { textContent: strings.untrusted(project.name, strings.providers[project.provider]) })),
       el("div", { className: "tools" }, backButton(options.onBack))),
     el("div", { className: "body" }, terminal.root),
     el("div", { className: "entry" }, sendAgain),

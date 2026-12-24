@@ -4,7 +4,13 @@ use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
-use crate::{activity::Activity, domain::Memory, hub::Config, models::Choice, settings::Settings};
+use crate::{
+    activity::Activity,
+    domain::{Memory, Provider},
+    hub::Config,
+    models::Choice,
+    settings::Settings,
+};
 
 const CLAUDE_PATH: &str = "claude_path";
 const HOOKS: &str = "hooks";
@@ -28,6 +34,7 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, memory TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS projects (path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS launches (path TEXT PRIMARY KEY, provider TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, activity TEXT NOT NULL);",
         )?;
         Ok(Self(db))
@@ -178,6 +185,30 @@ impl Store {
     pub fn remove_project(&self, path: &str) -> Result<()> {
         self.0
             .execute("DELETE FROM projects WHERE path = ?1", [path])
+            .map(drop)
+    }
+
+    /// Чем в последний раз запускали задачу, по папкам.
+    pub fn launches(&self) -> Result<HashMap<String, Provider>> {
+        let mut stmt = self.0.prepare("SELECT path, provider FROM launches")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        let mut all = HashMap::new();
+        for row in rows {
+            let (path, json) = row?;
+            if let Ok(provider) = serde_json::from_str(&json) {
+                all.insert(path, provider);
+            }
+        }
+        Ok(all)
+    }
+
+    pub fn save_launch(&self, path: &str, provider: Provider) -> Result<()> {
+        let json = serde_json::to_string(&provider).expect("Provider сериализуется всегда");
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO launches VALUES (?1, ?2)",
+                [path, &json],
+            )
             .map(drop)
     }
 

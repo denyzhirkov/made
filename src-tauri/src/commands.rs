@@ -2,7 +2,7 @@
 //! `(async)` стоит там, где команда ждёт процесс или человека.
 
 use crate::strings::t;
-use std::{env, path::Path, process::Command, sync::Arc};
+use std::{process::Command, sync::Arc};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,13 +14,12 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
-    claude,
-    domain::Project,
+    domain::{Project, Provider},
     error::{no_model, Result},
     hook_settings::Plan,
     models::{Id, Models, Overview},
     monitor::{Monitor, Snapshot},
-    terminal::{Program, Terminals},
+    terminal::Terminals,
     voice::Voice,
 };
 
@@ -65,8 +64,13 @@ pub fn remove_project(monitor: State<Monitor>, path: &str) -> Result<()> {
 }
 
 #[tauri::command(async)]
-pub fn start_task(monitor: State<Monitor>, project_path: &str, prompt: &str) -> Result<String> {
-    monitor.start_task(project_path, prompt)
+pub fn start_task(
+    monitor: State<Monitor>,
+    project_path: &str,
+    prompt: &str,
+    provider: Provider,
+) -> Result<String> {
+    monitor.start_task(project_path, prompt, provider)
 }
 
 #[tauri::command(async)]
@@ -130,19 +134,10 @@ pub fn open_terminal(
     rows: u16,
     channel: Channel<InvokeResponseBody>,
 ) -> Result<u32> {
-    let bin = monitor.claude()?;
-    let (args, cwd) = match target {
-        Target::Session { short_id } => (
-            claude::attach_args(&short_id),
-            env::var("HOME").unwrap_or_else(|_| "/".into()),
-        ),
-        Target::Trust { project_path } => (vec![], project_path),
-    };
-    let program = Program {
-        bin: &bin,
-        args,
-        cwd: Path::new(&cwd),
-    };
+    let program = match target {
+        Target::Session { short_id } => monitor.attach(&short_id),
+        Target::Trust { project_path } => monitor.trust(&project_path),
+    }?;
     terminals.open(&program, cols, rows, move |data| {
         let _ = channel.send(InvokeResponseBody::Raw(data));
     })

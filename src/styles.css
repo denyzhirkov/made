@@ -231,7 +231,12 @@ body[data-m="cap"] #spill { visibility: visible; opacity: 1; transition: none; }
 .rest .drop { width: 13px; height: 13px; }
 
 /* Строка ввода */
-.entry { position: relative; z-index: 1; display: flex; flex: none; flex-wrap: wrap; gap: 0 12px; align-items: center; min-height: 60px; padding: 18px 40px; background: rgb(255 255 255 / 0.055); }
+.entry { position: relative; z-index: 1; display: flex; flex: none; flex-wrap: wrap; gap: 0 16px; align-items: center; padding: 12px 40px 22px; }
+/* Светлее окна только само поле: так видно, где пишут, а где уже написанное и адресат. */
+.well { display: flex; flex: 1; gap: 12px; align-items: center; min-width: 0; padding: 10px 16px; background: rgb(255 255 255 / 0.08); border-radius: 22px; box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.14); transition: background 0.15s; }
+.well:focus-within { background: rgb(255 255 255 / 0.12); }
+.entry .lead { display: flex; gap: 6px; max-width: 240px; }
+.entry .to { font-weight: 400; color: var(--t2); }
 .entry .lead, .picker-button { font-size: 15px; font-weight: 600; line-height: 24px; }
 /* Слева запас: иначе край поля срезает курсор. */
 .entry textarea { flex: 1; padding-left: 3px; margin-left: -3px; border-radius: 0; min-width: 0; max-height: 200px; font-size: 15px; line-height: 24px; resize: none; }
@@ -241,11 +246,16 @@ body[data-m="cap"] #spill { visibility: visible; opacity: 1; transition: none; }
 .entry.filled .submit { display: block; }
 .entry.blocked .submit { display: none; }
 .entry.busy textarea { color: var(--t2); }
-.entry-status { flex: 0 0 100%; padding-bottom: 8px; color: var(--t2); user-select: text; -webkit-user-select: text; }
+.entry-status { flex: 0 0 100%; padding-bottom: 12px; color: var(--t2); user-select: text; -webkit-user-select: text; }
+/* Отправленное: чьи это слова, потом что с ними стало. */
+.entry-status:has(.said) { display: flex; gap: 8px; }
+.entry-status b { flex: none; font-weight: 600; color: var(--t1); }
+.entry-status .said { color: var(--t1); }
+.entry-status .said + span { flex: none; }
 .entry-status.error { color: var(--fail); }
 .entry-status:has(span:empty) { display: none; }
 .entry-status .lk { color: var(--t1); font-weight: 550; margin-left: 6px; }
-.mic { position: relative; flex: none; width: 34px; height: 34px; margin: -5px -7px -5px 0; color: var(--t2); transition: color 0.15s; }
+.mic { position: relative; flex: none; width: 34px; height: 34px; margin: -5px -9px -5px 0; color: var(--t2); transition: color 0.15s; }
 .mic:hover, .mic.on { color: var(--t1); }
 .mic svg { position: absolute; inset: 7px; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .mic .drop { position: absolute; inset: 1px; width: 32px; height: 32px; }
@@ -265,7 +275,12 @@ progress { flex: 1 1 60px; max-width: 220px; height: 5px; overflow: hidden; appe
 progress::-webkit-progress-bar { background: none; }
 progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .own input.dictating { background: rgb(255 255 255 / 0.12); box-shadow: 0 0 0 1.5px #0abab5; }
-.picker { position: relative; max-width: 240px; }
+.leads { display: flex; gap: 12px; min-width: 0; }
+.picker { position: relative; min-width: 0; max-width: 240px; }
+.agent { flex: none; }
+.agent .picker-button { font-weight: 400; color: var(--t2); transition: color 0.15s; }
+.agent .picker-button:is(:hover, [aria-expanded="true"]) { color: var(--t1); }
+.agent .picker-menu { width: max-content; min-width: 150px; }
 .picker-button { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-menu, dialog { color: var(--t1); background: rgb(38 40 45 / 0.98); box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.25), 0 18px 60px rgb(0 0 0 / 0.5); }
 .picker-menu { position: absolute; bottom: calc(100% + 26px); left: -14px; width: 460px; max-height: 380px; padding: 8px; overflow: auto; border-radius: 20px; }
@@ -287,6 +302,9 @@ progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .names h1 { font-size: 26px; font-weight: 640; line-height: 1.2; letter-spacing: -0.02em; }
 .names p { color: var(--t2); }
 .state { flex: none; color: var(--t2); }
+.by { flex: none; color: var(--t3); }
+.by:empty { display: none; }
+.m .by { margin-left: 8px; }
 [data-tone="hot"] .state { color: var(--hot); }
 [data-tone="bad"] .state { color: var(--fail); }
 .tools { display: flex; flex: none; gap: 20px; align-items: center; }
@@ -443,6 +461,9 @@ dt { color: var(--t2); }
   .q { font-size: 25px; }
   .session { grid-template-columns: minmax(0, 1fr); }
   .side, .oth { display: none; }
+  /* Иначе при записи голоса строка ввода разваливается на три. */
+  .leads:has(.agent:not([hidden])) .picker { max-width: 100px; }
+  .names > div { flex-wrap: wrap; gap: 0 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .beads i { height: 12px; opacity: calc(0.25 + 0.75 * var(--l, 0)); }

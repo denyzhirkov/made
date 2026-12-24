@@ -26,7 +26,7 @@ if ((import.meta.env.DEV || import.meta.env.MODE === "demo") && !("__TAURI_INTER
   (await import("./mock.ts")).install();
 }
 
-let current: Snapshot = { revision: 0, loaded: false, cards: [], settings: DEFAULT_SETTINGS, activity: {}, projects: [], error: null, claudePath: null };
+let current: Snapshot = { revision: 0, loaded: false, cards: [], settings: DEFAULT_SETTINGS, activity: {}, projects: [], providers: [], error: null, claudePath: null };
 let view: View | null = null;
 let listScroll = 0;
 let marking = false;

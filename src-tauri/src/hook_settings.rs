@@ -15,9 +15,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
+    activity::Source,
     error::Result,
-    hooks::{self, Source, EVENTS},
+    hooks::{self, EVENTS},
     settings::Settings,
+    shell_env,
 };
 
 const CONTEXT: usize = 3;
@@ -63,6 +65,22 @@ pub struct Plan {
     /// Файл, по которому построен план. Окну не нужен.
     #[serde(skip)]
     source: Option<String>,
+}
+
+/// Настройки пользователя, общие для всех сессий.
+pub fn user_file() -> Result<PathBuf> {
+    config_dir(&shell_env::vars())
+        .map(|dir| dir.join("settings.json"))
+        .ok_or_else(|| t("Не знаю домашнюю папку", "Can't find the home folder").into())
+}
+
+/// Папка, которую прочитает сам Claude Code, если запустить его с этим окружением.
+fn config_dir(vars: &[(String, String)]) -> Option<PathBuf> {
+    let var = |name: &str| {
+        let found = vars.iter().find(|(k, v)| k == name && !v.is_empty());
+        found.map(|(_, v)| PathBuf::from(v))
+    };
+    var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("HOME")?.join(".claude")))
 }
 
 /// Файл с хуками для `claude --settings`, доступен только владельцу.
@@ -895,5 +913,19 @@ mod tests {
             }
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_live_where_claude_reads_them() {
+        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let home = ("HOME", "/h");
+        assert_eq!(config_dir(&vars(&[home])), Some("/h/.claude".into()));
+        let own = vars(&[home, ("CLAUDE_CONFIG_DIR", "/c")]);
+        assert_eq!(config_dir(&own), Some("/c".into()));
+        assert_eq!(config_dir(&[]), None);
     }
 }

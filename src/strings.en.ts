@@ -108,6 +108,10 @@ export const en: Strings = {
   askInTerminal: "The question itself is only visible in this session's terminal.",
   answerInYourTerminal: "Answer in the terminal where this session is open.",
 
+  providers: { claude: "Claude", codex: "Codex" },
+  agent: "Agent",
+  agentHint: "Who takes the task",
+
   newTask: "New task",
   start: "Start",
   starting: "Starting…",
@@ -124,7 +128,7 @@ export const en: Strings = {
 
   noTranscript: "This session was stopped before its first reply and can't be continued. Your text is safe.",
   sendToNew: "Send to a new session",
-  untrusted: (project) => `Claude doesn't trust the ${project} folder yet. Confirm it in the terminal, your task is saved.`,
+  untrusted: (project, agent) => `${agent} doesn't trust the ${project} folder yet. Confirm it in the terminal, your task is saved.`,
   openTerminal: "Open terminal",
   trustTitle: "Trust this folder",
   sendAgain: "Send the task again",
@@ -147,6 +151,8 @@ export const en: Strings = {
   replyPlaceholder: "Message the main agent",
   send: "Send",
   sending: "Sending…",
+  to: "To",
+  you: "You",
   sent: "Sent.",
   sentBusy: "Sent. The reply will appear here when the agent finishes its current turn.",
   stopFailed: (project, message) => `The session in ${project} was not stopped. ${message}`,
@@ -162,10 +168,11 @@ export const en: Strings = {
   goneShort: "not in the list",
   interactiveGone: "This session is no longer in the list. If you moved it to the background, it is now a separate session of this project.",
   interactiveHint: ["To reply, stop it and see its terminal from here, type ", "/bg", " in it: the session will move to the background."],
+  codexInteractive: "This Codex session is open in your own terminal, you can only reply there.",
   noHooks: "This session is open in your own terminal. MADE only sees its state and name.",
   connectHooks: "Show steps and questions",
   noSteps: "No steps from this session yet.",
-  noShortId: "Claude didn't report an id for this session, so it can't be controlled from here.",
+  noShortId: (agent) => `${agent} didn't report an id for this session, so it can't be controlled from here.`,
 
   terminalLabel: "Session terminal",
   terminalOpening: "Opening the terminal…",
