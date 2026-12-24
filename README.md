@@ -44,12 +44,15 @@ MADE is not another agent. It is a shell over the Claude Code and Codex you alre
 
 ## Install
 
-There is no prebuilt download yet, so you build it yourself. You need:
+Download the DMG from the [latest release](https://github.com/denyzhirkov/made/releases/latest), open it and drag MADE into Applications. The app is signed and notarized by Apple. You need:
 
-- macOS 11 or later (macOS 14 or later for voice). Built and tested on Apple silicon only.
+- macOS 11 or later (macOS 14 or later for voice). The download is for Apple silicon only.
 - [Claude Code](https://code.claude.com/docs), installed and logged in. Developed against version 2.1.358.
 - Optional: [Codex CLI](https://github.com/openai/codex), installed and logged in. Developed against version 0.180.0.
-- [Rust](https://rustup.rs), Node.js 22+, [pnpm](https://pnpm.io), CMake and Xcode Command Line Tools.
+
+### Build from source
+
+You also need [Rust](https://rustup.rs), Node.js 22+, [pnpm](https://pnpm.io), CMake and Xcode Command Line Tools.
 
 ```sh
 git clone https://github.com/denyzhirkov/made.git

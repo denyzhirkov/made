@@ -13,7 +13,7 @@ const pages = {
     description: "Free, open-source ADE (agentic development environment) for macOS. Run parallel Claude Code and Codex sessions, see which agent is waiting, answer in one click, dictate tasks by voice.",
     h1: "Many coding agents. One look to see who needs you.",
     lead: "MADE is an ADE, an agentic development environment for macOS. It runs Claude Code and Codex, sits on top of your windows and shows every project as a drop. Orange waits for you, teal is working.",
-    source: "Get the source on GitHub", install: "See how to install",
+    download: "Download for Mac", source: "Get the source on GitHub",
     demoTitle: "MADE running with made-up projects",
     demo: "This is the real interface with made-up projects. Answer the question, or click the capsule to open it.",
     demoAlt: "MADE home screen: four projects as liquid drops, one of them asks for permission to run a migration",
@@ -35,8 +35,8 @@ const pages = {
       ["No telemetry", "The only download is the speech model you choose. The hook server listens on 127.0.0.1 and needs a secret token."],
       ["Settings change only with your consent", "You see the diff of settings.json first, a backup is kept, and disconnecting removes only MADE's lines."],
     ],
-    installTitle: "Build it from source",
-    installText: "There is no prebuilt download yet. You need macOS 11 or later (14 for voice), Claude Code, Codex if you want it, Rust, Node.js 22, pnpm, CMake and Xcode Command Line Tools. Tested on Apple silicon.",
+    installTitle: "Install MADE",
+    installText: "Download the DMG, open it and drag MADE into Applications. The app is signed and notarized by Apple. You need a Mac with Apple silicon, macOS 11 or later (14 for voice), Claude Code, and Codex if you want it. To build from source, you also need Rust, Node.js 22, pnpm, CMake and Xcode Command Line Tools:",
     copy: "Copy commands", copied: "Copied",
     faqTitle: "Questions about MADE",
     faq: [
@@ -57,7 +57,7 @@ const pages = {
     description: "Бесплатная открытая ADE (среда агентной разработки) для macOS: параллельные сессии Claude Code и Codex на одном экране. Видно, какой агент ждёт, ответ в один щелчок, ввод задач голосом.",
     h1: "Много агентов сразу. Видно, кому нужен ты.",
     lead: "MADE это ADE, среда агентной разработки для macOS. Она запускает Claude Code и Codex, живёт поверх твоих окон и показывает каждый проект каплей: оранжевая ждёт тебя, бирюзовая работает.",
-    source: "Открыть код на GitHub", install: "Посмотреть установку",
+    download: "Скачать для Mac", source: "Открыть код на GitHub",
     demoTitle: "MADE с выдуманными проектами",
     demo: "Это настоящий интерфейс с выдуманными проектами. Ответь на вопрос или нажми на капсулу, чтобы её раскрыть.",
     demoAlt: "Главный экран MADE: четыре проекта каплями, один просит разрешения выполнить миграцию",
@@ -79,8 +79,8 @@ const pages = {
       ["Без телеметрии", "Скачивается только выбранная модель речи. Сервер хуков слушает 127.0.0.1 и требует секретный ключ."],
       ["Настройки меняет только с согласия", "Сначала показывает изменения в settings.json, делает копию, а при отключении убирает только свои строки."],
     ],
-    installTitle: "Сборка из исходников",
-    installText: "Готовой сборки пока нет. Нужны macOS 11 или новее (для голоса 14), Claude Code, по желанию Codex, Rust, Node.js 22, pnpm, CMake и Xcode Command Line Tools. Проверено на Apple silicon.",
+    installTitle: "Установка",
+    installText: "Скачай DMG, открой и перетащи MADE в «Программы». Приложение подписано и проверено Apple. Нужны Mac на Apple silicon, macOS 11 или новее (для голоса 14), Claude Code и по желанию Codex. Для сборки из исходников понадобятся ещё Rust, Node.js 22, pnpm, CMake и Xcode Command Line Tools:",
     copy: "Скопировать команды", copied: "Скопировано",
     faqTitle: "Вопросы о MADE",
     faq: [
@@ -140,7 +140,7 @@ const html = (lang, t) => `<!doctype html>
   <section class="wrap hero">
     <h1>${t.h1}</h1>
     <p>${t.lead}</p>
-    <div class="actions"><a class="button main" href="${repo}">${t.source}</a><a class="button" href="#install">${t.install}</a></div>
+    <div class="actions"><a class="button main" href="${repo}/releases/latest">${t.download}</a><a class="button" href="${repo}">${t.source}</a></div>
   </section>
   <section class="live" aria-label="${esc(t.demoTitle)}">
     ${image(t, lang, "home", t.demoAlt, 'width="1040" height="700"')}

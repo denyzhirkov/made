@@ -44,12 +44,15 @@
 
 ## Установка
 
-Готовой сборки пока нет, приложение собирается из исходников. Понадобится:
+Скачай DMG из [последнего выпуска](https://github.com/denyzhirkov/made/releases/latest), открой и перетащи MADE в «Программы». Приложение подписано и проверено Apple. Понадобится:
 
-- macOS 11 или новее, для голоса macOS 14 или новее. Собрано и проверено только на Apple silicon.
+- macOS 11 или новее, для голоса macOS 14 или новее. Готовая сборка только для Apple silicon.
 - [Claude Code](https://code.claude.com/docs), установленный и с выполненным входом. Разработка идёт на версии 2.1.358.
 - По желанию [Codex CLI](https://github.com/openai/codex), установленный и с выполненным входом. Разработка идёт на версии 0.180.0.
-- [Rust](https://rustup.rs), Node.js 22+, [pnpm](https://pnpm.io), CMake и Xcode Command Line Tools.
+
+### Сборка из исходников
+
+Ещё понадобятся [Rust](https://rustup.rs), Node.js 22+, [pnpm](https://pnpm.io), CMake и Xcode Command Line Tools.
 
 ```sh
 git clone https://github.com/denyzhirkov/made.git
