@@ -1,0 +1,102 @@
+[
+  {
+    "id": "00000001",
+    "cwd": "/Users/user/projects/app-1",
+    "kind": "background",
+    "startedAt": 1798100001000,
+    "sessionId": "00000001-0000-4000-8000-000000000000",
+    "name": "session-1",
+    "state": "blocked"
+  },
+  {
+    "id": "00000002",
+    "cwd": "/Users/user/projects/app-2",
+    "kind": "background",
+    "startedAt": 1798100002000,
+    "sessionId": "00000002-0000-4000-8000-000000000000",
+    "name": "session-2",
+    "state": "failed"
+  },
+  {
+    "id": "00000003",
+    "cwd": "/Users/user/projects/app-3",
+    "kind": "background",
+    "startedAt": 1798100003000,
+    "sessionId": "00000003-0000-4000-8000-000000000000",
+    "name": "session-3",
+    "state": "stopped"
+  },
+  {
+    "pid": 1004,
+    "cwd": "/Users/user/projects/app-4",
+    "kind": "interactive",
+    "startedAt": 1798100004000,
+    "sessionId": "00000004-0000-4000-8000-000000000000",
+    "name": "session-4",
+    "status": "idle"
+  },
+  {
+    "pid": 1005,
+    "cwd": "/Users/user/projects/app-5",
+    "kind": "interactive",
+    "startedAt": 1798100005000,
+    "sessionId": "00000005-0000-4000-8000-000000000000",
+    "name": "session-5",
+    "status": "busy"
+  },
+  {
+    "pid": 1006,
+    "id": "00000006",
+    "cwd": "/Users/user/projects/demo",
+    "kind": "background",
+    "startedAt": 1798100006000,
+    "sessionId": "00000006-0000-4000-8000-000000000000",
+    "name": "session-6",
+    "status": "idle",
+    "state": "done"
+  },
+  {
+    "id": "00000007",
+    "cwd": "/Users/user/projects/demo",
+    "kind": "background",
+    "startedAt": 1798100007000,
+    "sessionId": "00000007-0000-4000-8000-000000000000",
+    "name": "session-7",
+    "state": "done"
+  },
+  {
+    "pid": 1008,
+    "id": "00000008",
+    "cwd": "/Users/user/projects/demo",
+    "kind": "background",
+    "startedAt": 1798100008000,
+    "sessionId": "00000008-0000-4000-8000-000000000000",
+    "name": "session-8",
+    "status": "waiting",
+    "waitingFor": "permission prompt",
+    "state": "blocked"
+  },
+  {
+    "pid": 1009,
+    "id": "00000009",
+    "cwd": "/Users/user/projects/demo",
+    "kind": "background",
+    "startedAt": 1798100009000,
+    "sessionId": "00000009-0000-4000-8000-000000000000",
+    "name": "session-9",
+    "status": "waiting",
+    "waitingFor": "input needed",
+    "state": "blocked"
+  },
+  {
+    "pid": 1010,
+    "id": "00000010",
+    "cwd": "/Users/user/projects/demo/.claude/worktrees/w-file",
+    "kind": "background",
+    "startedAt": 1798100010000,
+    "sessionId": "00000010-0000-4000-8000-000000000000",
+    "name": "session-10",
+    "status": "idle",
+    "state": "done"
+  }
+]

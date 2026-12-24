@@ -1,0 +1,308 @@
+{
+  "UserPromptSubmit": {
+    "session_id": "00000001-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000002-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Run exactly this bash command: touch perm-test.txt . Then reply done.",
+    "session_title": "made-t1"
+  },
+  "PreToolUse": {
+    "session_id": "00000001-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000002-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "touch perm-test.txt",
+      "description": "Create empty file perm-test.txt in current directory"
+    },
+    "tool_use_id": "toolu_01Lm3bJ8EzkQcawiSuASmaSi"
+  },
+  "PermissionRequest:Bash": {
+    "session_id": "00000001-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000002-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "touch perm-test.txt",
+      "description": "Create empty file perm-test.txt in current directory"
+    },
+    "permission_suggestions": [
+      {
+        "type": "addDirectories",
+        "directories": [
+          "/Users/user/projects/demo"
+        ],
+        "destination": "session"
+      },
+      {
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+      }
+    ]
+  },
+  "Notification": {
+    "session_id": "00000001-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000002-0000-4000-8000-000000000001",
+    "hook_event_name": "Notification",
+    "message": "Claude needs your permission",
+    "notification_type": "permission_prompt"
+  },
+  "PostToolUse": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000004-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "ToolSearch",
+    "tool_input": {
+      "query": "select:TaskCreate,TaskUpdate",
+      "max_results": 5
+    },
+    "tool_response": {
+      "matches": [
+        "TaskCreate",
+        "TaskUpdate"
+      ],
+      "query": "select:TaskCreate,TaskUpdate",
+      "total_deferred_tools": 262
+    },
+    "tool_use_id": "toolu_01BP7r1fLx6kfDianDuFLBJE",
+    "duration_ms": 1
+  },
+  "TaskCreated": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000004-0000-4000-8000-000000000001",
+    "hook_event_name": "TaskCreated",
+    "task_id": "1",
+    "task_subject": "Read README.md and report its title",
+    "task_description": "Launch an Explore subagent to read README.md in the repo and report the title."
+  },
+  "SubagentStart": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000004-0000-4000-8000-000000000001",
+    "agent_id": "a68d615480af8f342",
+    "agent_type": "Explore",
+    "hook_event_name": "SubagentStart"
+  },
+  "Stop": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000004-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "The Explore agent is reading README.md now. I'll mark the README task complete and ask the red-or-blue question once its result comes back.",
+    "background_tasks": [
+      {
+        "id": "a68d615480af8f342",
+        "type": "subagent",
+        "status": "running",
+        "description": "Read README title",
+        "agent_type": "Explore"
+      }
+    ],
+    "session_crons": []
+  },
+  "SubagentStop": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000004-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "agent_id": "a68d615480af8f342",
+    "agent_type": "Explore",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "SubagentStop",
+    "stop_hook_active": false,
+    "agent_transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "last_assistant_message": "test",
+    "background_tasks": [
+      {
+        "id": "a68d615480af8f342",
+        "type": "subagent",
+        "status": "running",
+        "description": "Read README title",
+        "agent_type": "Explore"
+      }
+    ],
+    "session_crons": []
+  },
+  "SubagentStop:internal": {
+    "session_id": "00000001-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000002-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "agent_id": "a9ac3afb25665e3da",
+    "agent_type": "",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "SubagentStop",
+    "stop_hook_active": false,
+    "agent_transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "last_assistant_message": "delete perm-test.txt",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "TaskCompleted": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000005-0000-4000-8000-000000000001",
+    "hook_event_name": "TaskCompleted",
+    "task_id": "1",
+    "task_subject": "Read README.md and report its title",
+    "task_description": "Launch an Explore subagent to read README.md in the repo and report the title."
+  },
+  "PermissionRequest:AskUserQuestion": {
+    "session_id": "00000003-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000005-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "Red or blue?",
+          "header": "Color",
+          "options": [
+            {
+              "label": "Red",
+              "description": "Choose red"
+            },
+            {
+              "label": "Blue",
+              "description": "Choose blue"
+            }
+          ],
+          "multiSelect": false
+        }
+      ]
+    }
+  },
+  "SessionEnd": {
+    "session_id": "00000006-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000007-0000-4000-8000-000000000001",
+    "hook_event_name": "SessionEnd",
+    "reason": "other"
+  },
+  "SessionStart": {
+    "session_id": "00000008-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo",
+    "scratchpad_dir": "/Users/user/scratch",
+    "hook_event_name": "SessionStart",
+    "source": "startup",
+    "model": "claude-haiku-5-5",
+    "session_title": "m-ss"
+  },
+  "PermissionRequest:Write": {
+    "session_id": "00000009-0000-4000-8000-000000000001",
+    "transcript_path": "/Users/user/.claude/projects/demo/session.jsonl",
+    "cwd": "/Users/user/projects/demo/.claude/worktrees/w-file",
+    "scratchpad_dir": "/Users/user/scratch",
+    "prompt_id": "00000010-0000-4000-8000-000000000001",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/Users/user/projects/demo/.claude/worktrees/w-file/w-file.txt",
+      "content": "hi\n"
+    },
+    "permission_suggestions": [
+      {
+        "type": "setMode",
+        "mode": "acceptEdits",
+        "destination": "session"
+      }
+    ]
+  }
+}

@@ -1,0 +1,97 @@
+<div align="center">
+
+<img src="site/images/icon.png" width="128" alt="MADE logo: four liquid drops standing in for the letters M, A, D, E">
+
+# MADE
+
+**A macOS app for running many Claude Code sessions at once.**
+See which agent is waiting for you, answer it in one click, get back to work.
+
+[Русский](README.ru.md) · [Website](https://denyzhirkov.github.io/made/) · [Changelog](CHANGELOG.md)
+
+</div>
+
+![MADE home screen: every Claude Code project is a drop, the orange one needs permission](site/images/home-en.webp)
+
+When you run several [Claude Code](https://code.claude.com/docs) sessions in parallel, one of them is usually stuck on a question in a terminal tab you are not looking at. MADE is a small glass capsule on top of your windows that shows every project as a liquid drop. Orange means it needs you. Teal means it is working. Small drops circling around are its subagents, one drop each.
+
+MADE is not another agent. It is a shell over the Claude Code you already have: same login, same settings, same sessions.
+
+## What it does
+
+- **Shows who is waiting.** Permission requests and questions from all your sessions in one place, including sessions you started in your own terminal.
+- **Lets you answer right there.** A question pours out of its drop next to the capsule, with the options as buttons. No window switching.
+- **Shows the full command before you allow it.** Long commands have to be read to the end, and invisible characters are made visible.
+- **Tracks agents and subagents.** A live timeline of steps, the task list, changed files.
+- **Starts and continues work.** Pick a folder, type or dictate a task, reply when the agent is done. A real terminal is built in.
+- **Voice input that stays on your Mac.** Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>Space</kbd> anywhere and speak. Speech is transcribed locally with TinyASR, Whisper or GigaAM.
+- **Speaks English and Russian.**
+
+| A project | The capsule |
+| --- | --- |
+| ![Agent and subagent timeline, task list and changed files of one project](site/images/project-en.webp) | ![A question from Claude Code pouring out of a drop, with answer buttons](site/images/capsule-en.webp) |
+
+## Safe by design
+
+- MADE never approves anything on its own. Every decision is yours.
+- It never reads, stores or asks for your Claude credentials. Login is handled by Claude Code itself.
+- No telemetry, no server of ours. The only thing it downloads is the speech model you choose. The local hook server listens on `127.0.0.1` only and requires a secret token.
+- Closing or crashing MADE does not stop background sessions.
+- To see sessions from your own terminal, MADE adds hooks to `~/.claude/settings.json`. It shows you the diff first, keeps a backup, and removes only its own lines when you disconnect.
+
+## Install
+
+There is no prebuilt download yet, so you build it yourself. You need:
+
+- macOS 11 or later (macOS 14 or later for voice). Built and tested on Apple silicon only.
+- [Claude Code](https://code.claude.com/docs), installed and logged in. Developed against version 2.1.358.
+- [Rust](https://rustup.rs), Node.js 22+, [pnpm](https://pnpm.io), CMake and Xcode Command Line Tools.
+
+```sh
+git clone https://github.com/denyzhirkov/made.git
+cd made
+pnpm install
+pnpm app:install   # builds MADE.app and puts it into ~/Applications
+open ~/Applications/MADE.app
+```
+
+## Shortcuts
+
+| Key | Action |
+| --- | --- |
+| <kbd>⌘J</kbd> | next project waiting for you |
+| <kbd>⌘N</kbd> | new task |
+| <kbd>⌘O</kbd> | add a project |
+| <kbd>⌘T</kbd> | terminal or agents |
+| <kbd>⌘.</kbd> | stop the session |
+| <kbd>⌃⌥Space</kbd> | dictate, from any app |
+| <kbd>Esc</kbd> | back, then collapse into the capsule |
+
+## FAQ
+
+**Is this a Claude Code GUI?** Yes, for managing sessions: start, watch, answer, continue. The agent itself is the regular Claude Code CLI.
+
+**Does it work with sessions from iTerm, Ghostty or the VS Code terminal?** Yes. Connect them in Settings → Sessions from your terminal. You can see their steps and answer their questions. To send new messages from MADE, move the session to the background with `/bg`.
+
+**Does it work with other agents?** No, only Claude Code.
+
+**Does my voice leave the computer?** No. Audio is transcribed on your Mac and the recording is deleted right after.
+
+## Development
+
+Built with [Tauri 2](https://tauri.app), Rust and TypeScript without a framework. The drops are a WebGL2 shader.
+
+```sh
+pnpm dev                                  # the interface alone with made-up projects
+pnpm tauri dev                            # the whole app
+pnpm test && pnpm build                   # interface tests and type check
+cd src-tauri && cargo test && cargo clippy --all-targets
+```
+
+Open `http://127.0.0.1:1420/?state=busy&open=home` after `pnpm dev`. Code comments are in Russian.
+
+## License
+
+[GPL-3.0](LICENSE). MADE links the [`tinyasr`](https://crates.io/crates/tinyasr) crate, which is GPL-3.0.
+
+MADE is an independent project. It is not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
