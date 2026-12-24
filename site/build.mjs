@@ -9,14 +9,20 @@ const version = readFileSync(at("../src-tauri/Cargo.toml"), "utf8").match(/^vers
 const pages = {
   en: {
     path: "", root: "", other: "ru/", otherName: "Русский",
-    title: "MADE: a macOS app for running many Claude Code sessions",
-    description: "Free, open-source macOS app for parallel Claude Code sessions. See which agent is waiting, answer questions and permission requests in one click, follow subagents, dictate tasks by voice.",
+    title: "MADE: an ADE for macOS to run many Claude Code sessions",
+    description: "Free, open-source ADE (agentic development environment) for macOS. Run parallel Claude Code sessions, see which agent is waiting, answer in one click, dictate tasks by voice.",
     h1: "Many Claude Code sessions. One look to see who needs you.",
-    lead: "MADE is a free macOS app that sits on top of your windows. Every project is a drop. Orange waits for you, teal is working.",
+    lead: "MADE is an ADE, an agentic development environment for macOS. It sits on top of your windows, and every project in it is a drop. Orange waits for you, teal is working.",
     source: "Get the source on GitHub", install: "See how to install",
     demoTitle: "MADE running with made-up projects",
     demo: "This is the real interface with made-up projects. Answer the question, or click the capsule to open it.",
     demoAlt: "MADE home screen: four projects as liquid drops, one of them asks for permission to run a migration",
+    adeTitle: "We used to work in an IDE. Now there is the ADE.",
+    adeText: "ADE stands for agentic development environment. Agents write more and more of the code, so your job moves from typing it to giving tasks and making decisions. That needs a different window. The name MADE ends with it.",
+    ade: [
+      ["IDE: you write the code", "One project is open in front of you. Files, an editor and a debugger help you type, read and fix."],
+      ["ADE: agents write, you decide", "Several projects move at once. You see who is working, who is stuck and on what question, and answer without hunting for the right tab."],
+    ],
     features: [
       ["capsule", "Questions pour out of the drop", "An agent asks something and the question appears next to the capsule, with the options as buttons. Pick one and it flows back. Your editor keeps the keyboard the whole time.", "A question from Claude Code next to the capsule, with two answer buttons"],
       ["project", "Every subagent is on the timeline", "Open a project to see who is doing what right now, the task list and the changed files. The small drops circling a project are its running subagents, one drop each.", "Project screen with a timeline of the main agent and three subagents, a task list and changed files"],
@@ -35,6 +41,7 @@ const pages = {
     faqTitle: "Questions about MADE",
     faq: [
       ["Is MADE a GUI for Claude Code?", "Yes, for managing sessions: start, watch, answer and continue them. The agent itself is the regular Claude Code CLI you already use."],
+      ["Does an ADE replace my IDE?", "No. Keep your editor for reading and editing code. MADE takes over the part an editor does not cover: several agents working in parallel and waiting for your answers."],
       ["Does it see sessions from my own terminal?", "Yes. Connect them in settings and MADE shows their steps and lets you answer their questions. To send new messages from MADE, move the session to the background with /bg."],
       ["What happens to sessions when I quit MADE?", "Background sessions keep running. MADE only watches them, so closing or updating it does not stop any work."],
       ["Does it cost anything?", "No. MADE is free and open source under GPL-3.0. You use your own Claude plan or API access."],
@@ -45,14 +52,20 @@ const pages = {
   },
   ru: {
     path: "ru/", root: "../", other: "../", otherName: "English",
-    title: "MADE: приложение для macOS, чтобы вести много сессий Claude Code",
-    description: "Бесплатное открытое приложение для macOS: параллельные сессии Claude Code на одном экране. Видно, какой агент ждёт, ответ на вопросы и разрешения в один щелчок, субагенты, ввод задач голосом.",
+    title: "MADE: ADE для macOS, чтобы вести много сессий Claude Code",
+    description: "Бесплатная открытая ADE (среда агентной разработки) для macOS: параллельные сессии Claude Code на одном экране. Видно, какой агент ждёт, ответ в один щелчок, ввод задач голосом.",
     h1: "Много сессий Claude Code. Сразу видно, кому нужен ты.",
-    lead: "MADE это бесплатное приложение для macOS поверх твоих окон. Каждый проект показан каплей: оранжевая ждёт тебя, бирюзовая работает.",
+    lead: "MADE это ADE, среда агентной разработки для macOS. Она живёт поверх твоих окон, и каждый проект в ней показан каплей: оранжевая ждёт тебя, бирюзовая работает.",
     source: "Открыть код на GitHub", install: "Посмотреть установку",
     demoTitle: "MADE с выдуманными проектами",
     demo: "Это настоящий интерфейс с выдуманными проектами. Ответь на вопрос или нажми на капсулу, чтобы её раскрыть.",
     demoAlt: "Главный экран MADE: четыре проекта каплями, один просит разрешения выполнить миграцию",
+    adeTitle: "Раньше все работали в IDE. Теперь есть ADE.",
+    adeText: "ADE расшифровывается как agentic development environment, среда агентной разработки. Всё больше кода пишут агенты, а ты ставишь задачи и принимаешь решения. Для этого нужно другое окно. Название MADE на эти три буквы и заканчивается.",
+    ade: [
+      ["IDE: код пишешь ты", "Перед тобой один проект. Файлы, редактор и отладчик помогают набирать, читать и чинить."],
+      ["ADE: пишут агенты, решаешь ты", "Идут сразу несколько проектов. Видно, кто работает, кто застрял и на каком вопросе, и ответить можно, не разыскивая нужную вкладку."],
+    ],
     features: [
       ["capsule", "Вопрос выливается из капли", "Агент о чём-то спросил, и вопрос появился рядом с капсулой, варианты ответа стали кнопками. Выбрал, и карточка втекла обратно. Клавиатура всё это время остаётся у твоего редактора.", "Вопрос Claude Code рядом с капсулой и две кнопки ответа"],
       ["project", "Каждый субагент на ленте", "Открой проект и увидишь, кто чем занят прямо сейчас, список задач и изменённые файлы. Маленькие капли вокруг проекта это его работающие субагенты, по одной на каждого.", "Экран проекта: лента главного агента и трёх субагентов, задачи и изменённые файлы"],
@@ -71,6 +84,7 @@ const pages = {
     faqTitle: "Вопросы о MADE",
     faq: [
       ["MADE это графический интерфейс для Claude Code?", "Да, для управления сессиями: запускать, следить, отвечать и продолжать. Сам агент это обычный Claude Code, который у тебя уже стоит."],
+      ["ADE заменяет IDE?", "Нет. Читать и править код удобнее в редакторе. MADE берёт то, чего в нём нет: несколько агентов работают параллельно и ждут твоих ответов."],
       ["Видит ли она сессии из моего терминала?", "Да. Подключи их в настройках: MADE покажет шаги и даст ответить на вопросы. Чтобы писать в такую сессию из MADE, переведи её в фон командой /bg."],
       ["Что будет с сессиями, если закрыть MADE?", "Фоновые сессии продолжат работать. MADE только наблюдает, поэтому закрытие и обновление ничего не останавливают."],
       ["Сколько это стоит?", "Нисколько. MADE бесплатная и открытая, лицензия GPL-3.0. Работает на твоей подписке Claude или доступе к API."],
@@ -129,6 +143,11 @@ const html = (lang, t) => `<!doctype html>
   <section class="live" aria-label="${esc(t.demoTitle)}">
     ${image(t, lang, "home", t.demoAlt, 'width="1040" height="700"')}
     <p>${t.demo}</p>
+  </section>
+  <section class="wrap">
+    <h2>${t.adeTitle}</h2>
+    <p>${t.adeText}</p>
+    <dl class="safe">${t.ade.map(([q, a]) => `<div><dt>${q}</dt><dd>${a}</dd></div>`).join("")}</dl>
   </section>
   ${t.features.map(([name, title, text, alt]) => `<section class="wrap feature ${name}">
     <div><h2>${title}</h2><p>${text}</p></div>

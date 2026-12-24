@@ -4,7 +4,7 @@
 
 # MADE
 
-**A macOS app for running many Claude Code sessions at once.**
+**An ADE (agentic development environment) for macOS: run many Claude Code sessions at once.**
 See which agent is waiting for you, answer it in one click, get back to work.
 
 [Русский](README.ru.md) · [Website](https://denyzhirkov.github.io/made/) · [Changelog](CHANGELOG.md)
@@ -14,6 +14,8 @@ See which agent is waiting for you, answer it in one click, get back to work.
 ![MADE home screen: every Claude Code project is a drop, the orange one needs permission](site/images/home-en.webp)
 
 When you run several [Claude Code](https://code.claude.com/docs) sessions in parallel, one of them is usually stuck on a question in a terminal tab you are not looking at. MADE is a small glass capsule on top of your windows that shows every project as a liquid drop. Orange means it needs you. Teal means it is working. Small drops circling around are its subagents, one drop each.
+
+We used to work in an IDE, where you write the code. In an ADE agents write it, and you give tasks and make decisions. MADE is the window for that second job, next to your editor, not instead of it.
 
 MADE is not another agent. It is a shell over the Claude Code you already have: same login, same settings, same sessions.
 

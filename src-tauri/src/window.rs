@@ -248,6 +248,9 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         let _: () = msg_send![ns, setCollectionBehavior: behavior];
         let content: &AnyObject = msg_send![ns, contentView];
         let _: () = msg_send![content, setWantsLayer: true];
+        // Страница выше окна на `HEAD`. Без этого WebKit считает лишнее местом под заголовком
+        // и сдвигает содержимое вниз, за край капсулы.
+        let _: () = msg_send![ns, setTitlebarAppearsTransparent: true];
         let layer: &AnyObject = msg_send![content, layer];
         let _: () = msg_send![layer, setMasksToBounds: true];
         let _: () = msg_send![layer, setBorderWidth: EDGE_WIDTH];
