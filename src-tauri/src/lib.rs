@@ -71,6 +71,7 @@ pub fn run() {
             commands::take_files,
             commands::paste_files,
             commands::stop_session,
+            commands::hide_sessions,
             commands::decide,
             commands::answer,
             commands::set_settings,

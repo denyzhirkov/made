@@ -2,6 +2,10 @@
 
 [По-русски](CHANGELOG.md). Versions follow [SemVer](https://semver.org).
 
+## 0.3.2
+
+- Remove a finished session from the screen, one or all of them in a project. The conversation is kept, and the session comes back if you continue it.
+
 ## 0.3.1
 
 - "What's new" in the update line speaks the language of the interface.

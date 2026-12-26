@@ -372,6 +372,10 @@ export function install() {
       await wait(mock.pasteDelay);
       return mock.failFiles ? fail(mock.failFiles) : { paths: mock.clipboard, problem: null };
     },
+    async hide_sessions({ ids }) {
+      cards = cards.filter((c) => c.alive || !ids.includes(c.id));
+      void mock.push();
+    },
     async stop_session({ shortId }) {
       await wait(300);
       cards = cards.map((c) =>

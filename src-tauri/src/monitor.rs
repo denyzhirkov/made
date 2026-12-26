@@ -72,6 +72,8 @@ struct Inner {
     launched: HashMap<String, Launch>,
     /// Короткие идентификаторы сессий, которые просили не гасить.
     kept: HashSet<String>,
+    /// Законченные сессии, которые человек убрал с экрана. Ожившая возвращается.
+    hidden: HashSet<String>,
     /// Ответил ли Claude Code на последний опрос.
     claude_fresh: bool,
     /// Кто ведёт запущенную сессию, пока её нет в списке.
@@ -123,6 +125,7 @@ impl Monitor {
         let projects = store.projects()?;
         let launched = store.launches()?;
         let kept = store.kept()?;
+        let hidden = store.hidden()?;
         let settings = store.settings()?;
         Ok(Self {
             inner: Mutex::new(Inner {
@@ -134,6 +137,7 @@ impl Monitor {
                 projects,
                 launched,
                 kept,
+                hidden,
                 claude_fresh: false,
                 started: HashMap::new(),
                 answered: HashSet::new(),
@@ -178,6 +182,19 @@ impl Monitor {
         inner.dirty = true;
         inner.save()?;
         Ok(inner.snapshot(&self.hub, &self.drivers))
+    }
+
+    /// Перестаёт показывать законченные сессии. Сами они и их разговоры остаются у агента.
+    pub fn hide(&self, ids: &[String]) -> Result<()> {
+        let mut inner = self.lock();
+        // Пока человек нажимал, сессию могли продолжить.
+        let over = inner.sessions.iter().filter(|s| !s.alive);
+        let over = over.filter(|s| ids.contains(&s.id)).map(|s| s.id.clone());
+        let hidden = inner.hidden.iter().cloned().chain(over).collect();
+        inner.set_hidden(hidden)?;
+        drop(inner);
+        self.hub.changed.raise();
+        Ok(())
     }
 
     /// Пустой путь возвращает автоматический поиск.
@@ -477,6 +494,9 @@ impl Monitor {
         if inner.claude_fresh {
             inner.forget_kept();
         }
+        if let Err(e) = inner.unhide(poll.error.is_none(), &poll.gone) {
+            eprintln!("не удалось запомнить убранные сессии: {}", e.message);
+        }
         let mut new = poll.answered;
         new.retain(|p| inner.answered.insert(*p));
         let before = inner.tracker.memory().clone();
@@ -513,6 +533,25 @@ impl Inner {
         }
     }
 
+    fn set_hidden(&mut self, hidden: HashSet<String>) -> Result<()> {
+        if hidden != self.hidden {
+            self.store.save_hidden(&hidden)?;
+            self.hidden = hidden;
+        }
+        Ok(())
+    }
+
+    /// Возвращает на экран ожившие и забывает те, которых у агента уже нет.
+    /// `complete`: ответили все агенты, иначе пропавших перечисляет `gone`.
+    fn unhide(&mut self, complete: bool, gone: &HashSet<String>) -> Result<()> {
+        let mut hidden = self.hidden.clone();
+        hidden.retain(|id| match self.sessions.iter().find(|s| s.id == *id) {
+            Some(s) => !s.alive,
+            None => !complete && !gone.contains(id),
+        });
+        self.set_hidden(hidden)
+    }
+
     /// Погасшую не трогаем: подключение запустило бы её снова.
     fn kept_alive(&self) -> HashSet<String> {
         let alive = self.sessions.iter().filter(|s| s.alive);
@@ -547,7 +586,13 @@ impl Inner {
 
     fn snapshot(&mut self, hub: &Hub, drivers: &[Box<dyn Driver>]) -> Snapshot {
         self.revision += 1;
-        let (activity, asks) = hub.view(&self.sessions);
+        let sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| !self.hidden.contains(&s.id))
+            .cloned()
+            .collect();
+        let (activity, asks) = hub.view(&sessions);
         let installed: Vec<_> = drivers
             .iter()
             .filter_map(|d| Some((d.provider(), d.binary()?)))
@@ -555,10 +600,10 @@ impl Inner {
         Snapshot {
             revision: self.revision,
             loaded: !self.answered.is_empty(),
-            cards: self.tracker.cards(&self.sessions, &asks),
+            cards: self.tracker.cards(&sessions, &asks),
             settings: self.settings.clone(),
             activity,
-            projects: domain::projects(&self.projects, &self.sessions, &self.launched),
+            projects: domain::projects(&self.projects, &sessions, &self.launched),
             providers: installed.iter().map(|(p, _)| *p).collect(),
             error: self.error.clone().or_else(|| hub.error()),
             claude_path: installed
@@ -886,6 +931,54 @@ mod tests {
         start(&monitor, Claude);
         monitor.stop("new").unwrap();
         assert!(monitor.lock().kept.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn hidden_sessions_stay_away_until_they_come_alive() {
+        use Provider::{Claude, Codex};
+        let dead = |provider, id| Session {
+            alive: false,
+            ..session(provider, id, Phase::Done)
+        };
+        let claude = Fake::new(
+            Claude,
+            Ok(vec![
+                dead(Claude, "a"),
+                session(Claude, "live", Phase::Idle),
+            ]),
+        );
+        let codex = Fake::new(Codex, Ok(vec![dead(Codex, "b")]));
+        let (path, monitor) = two_agents("hidden", &claude, &codex);
+        monitor.poll();
+        let shown = |s: Snapshot| {
+            let mut ids: Vec<_> = s.cards.iter().map(|c| c.session.id.clone()).collect();
+            ids.sort();
+            ids.join(" ")
+        };
+        let ids = ["a", "b", "live", "никто"].map(String::from);
+        monitor.hide(&ids).unwrap();
+        assert_eq!(shown(monitor.snapshot()), "live");
+
+        drop(monitor);
+        let monitor = with(Store::open(&path).unwrap(), &claude, &codex);
+        // Codex молчит: убранное у него не забываем.
+        codex.set(down());
+        monitor.poll();
+        assert_eq!(shown(monitor.snapshot()), "live");
+        codex.set(Ok(vec![dead(Codex, "b")]));
+        monitor.poll();
+        assert_eq!(shown(monitor.snapshot()), "live");
+
+        claude.set(Ok(vec![session(Claude, "a", Phase::Working)]));
+        monitor.poll();
+        assert_eq!(shown(monitor.snapshot()), "a");
+        claude.set(Ok(vec![dead(Claude, "a")]));
+        monitor.poll();
+        assert_eq!(shown(monitor.snapshot()), "a");
+        codex.set(Ok(vec![]));
+        monitor.poll();
+        assert!(Store::open(&path).unwrap().hidden().unwrap().is_empty());
         std::fs::remove_file(path).unwrap();
     }
 

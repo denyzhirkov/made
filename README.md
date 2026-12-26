@@ -70,7 +70,7 @@ open ~/Applications/MADE.app
 | <kbd>⌘N</kbd> | new task |
 | <kbd>⌘O</kbd> | add a project |
 | <kbd>⌘T</kbd> | terminal or agents |
-| <kbd>⌘.</kbd> | stop the session |
+| <kbd>⌘.</kbd> | stop the session, or remove a finished one |
 | <kbd>⌃⌥Space</kbd> | dictate, from any app |
 | <kbd>Esc</kbd> | back, then collapse into the capsule |
 

@@ -41,6 +41,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS projects (path TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS launches (path TEXT PRIMARY KEY, provider TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS hidden (id TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, activity TEXT NOT NULL);",
         )?;
         // В прежних базах этого столбца нет.
@@ -242,6 +243,22 @@ impl Store {
             false => "DELETE FROM kept WHERE id = ?1",
         };
         self.0.execute(sql, [id]).map(drop)
+    }
+
+    /// Законченные сессии, которые человек убрал с экрана.
+    pub fn hidden(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.0.prepare("SELECT id FROM hidden")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    pub fn save_hidden(&mut self, ids: &HashSet<String>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM hidden", [])?;
+        for id in ids {
+            tx.execute("INSERT INTO hidden VALUES (?1)", [id])?;
+        }
+        tx.commit()
     }
 
     fn get(&self, key: &str) -> Result<Option<String>> {

@@ -34,8 +34,11 @@ export function headline({ loaded, error, cards }: Snapshot): Headline {
   return cards.length ? "nobody" : "empty";
 }
 
+/** Законченную можно убрать с экрана. Без процесса, но «работает»: её только что запустили. */
+export const canHide = (card: Card) => !card.alive && card.phase.kind !== "working" && card.phase.kind !== "unknown";
+
 export const canStop = (card: Card) =>
-  card.shortId !== null && (card.alive || card.phase.kind === "waiting" || card.phase.kind === "working");
+  !canHide(card) && card.shortId !== null && (card.alive || card.phase.kind === "waiting" || card.phase.kind === "working");
 
 /** Ответ команды может прийти позже события, которое уже новее него. */
 export const isOutdated = (next: Snapshot, current: Snapshot) => next.revision < current.revision;

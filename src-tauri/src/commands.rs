@@ -98,6 +98,11 @@ pub fn stop_session(monitor: State<Monitor>, short_id: &str) -> Result<()> {
     monitor.stop(short_id)
 }
 
+#[tauri::command]
+pub fn hide_sessions(monitor: State<Monitor>, ids: Vec<String>) -> Result<()> {
+    monitor.hide(&ids)
+}
+
 #[tauri::command(async)]
 pub fn decide(
     monitor: State<Monitor>,

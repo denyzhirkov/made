@@ -155,6 +155,11 @@ export interface Found {
 export const takeFiles = (paths: string[]) => invoke<Found>("take_files", { paths });
 /** Читает буфер обмена, только по ⌘V: файлы из Finder или картинка, которую MADE сохраняет к себе. Есть текст или нет ни того ни другого: пусто. */
 export const pasteFiles = () => invoke<Found>("paste_files");
+/**
+ * Перестаёт показывать законченные сессии, живые из списка пропускает. У агента ничего не удаляется,
+ * а если сессию продолжат, она появится снова.
+ */
+export const hideSessions = (ids: string[]) => invoke<void>("hide_sessions", { ids });
 export const stopSession = (shortId: string) => invoke<void>("stop_session", { shortId });
 
 export type TerminalTarget =

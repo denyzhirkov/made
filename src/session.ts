@@ -1,4 +1,4 @@
-import { stopSession } from "./api.ts";
+import { hideSessions, stopSession } from "./api.ts";
 import type { Activity, Ask, Card, Snapshot } from "./api.ts";
 import { createAskSlot } from "./ask.ts";
 import { createBypass } from "./bypass.ts";
@@ -9,7 +9,7 @@ import { tilde } from "./format.ts";
 import { phrase } from "./phrase.ts";
 import { askerName, placeOf, arrangeHome, groupProjects, liveAgents, toneOf } from "./projects.ts";
 import type { ProjectGroup } from "./projects.ts";
-import { canStop, identity, isAsking, nextAsking } from "./state.ts";
+import { canHide, canStop, identity, isAsking, nextAsking } from "./state.ts";
 import { strings } from "./strings.ts";
 import { createTerminal } from "./terminal.ts";
 import { isClipped, setHint } from "./tip.ts";
@@ -271,19 +271,35 @@ export function createSession(
   let stopMode: "idle" | "ask" | "busy" = "idle";
   let returnFocus: HTMLElement | null = null;
 
-  const stoppable = () => !gone && canStop(card);
+  /** Живую останавливают, законченную убирают с экрана. */
+  const hideable = () => !gone && canHide(card);
+  const stoppable = () => !gone && (canStop(card) || canHide(card));
+  let shownFor = false;
 
   function renderStop(problem = "") {
     root.classList.toggle("stopping", stopMode !== "idle" || !!problem);
     stopArea.hidden = stopMode === "idle" && !stoppable() && !problem;
+    shownFor = hideable();
     if (stopMode === "idle") {
-      const ask = el("button", { type: "button", className: "lk", textContent: strings.stop, onclick: askStop });
-      setHint(ask, () => ({ dim: "⌘." }));
+      const ask = el("button", { type: "button", className: "lk", textContent: hideable() ? strings.hide : strings.stop, onclick: askStop });
+      setHint(ask, () => ({ dim: hideable() ? strings.hideHint : "⌘." }));
       stopArea.replaceChildren(
         ...(problem ? [el("span", { className: "error", role: "alert", textContent: problem })] : []),
         ask,
       );
       return;
+    }
+    if (hideable() && stopMode === "ask") {
+      const over = (project?.cards ?? []).filter(canHide).map((c) => c.id);
+      const button = (textContent: string, onclick: () => void) => el("button", { type: "button", className: "b", textContent, onclick });
+      const one = button(over.length > 1 ? strings.hideOne : strings.hide, () => void hide([id]));
+      stopArea.replaceChildren(
+        el("span", { role: "status", textContent: strings.hideQuestion }),
+        one,
+        ...(over.length > 1 ? [button(strings.hideAll(over.length), () => void hide(over))] : []),
+        button(strings.no, cancelStop),
+      );
+      return void one.focus();
     }
     const yes = el("button", { type: "button", className: "b", textContent: strings.stop, onclick: () => void stop() });
     const no = el("button", { type: "button", className: "b", textContent: strings.no, onclick: cancelStop });
@@ -308,6 +324,20 @@ export function createSession(
     renderStop();
     if (returnFocus?.isConnected) returnFocus.focus();
     else stopArea.querySelector("button")?.focus();
+  }
+
+  async function hide(ids: string[]) {
+    for (const b of stopArea.querySelectorAll("button")) b.disabled = true;
+    try {
+      await hideSessions(ids);
+      if (!disposed) options.onBack();
+    } catch (error) {
+      const problem = errorText(error);
+      if (disposed) return options.onLateError(strings.hideFailed(card.project, problem));
+      stopMode = "idle";
+      renderStop(problem);
+      focus();
+    }
   }
 
   async function stop() {
@@ -390,7 +420,9 @@ export function createSession(
       renderPane();
       watchCalls(asks);
       if (terminal && onTerminal && root.isConnected && !terminal.opened && card.alive) terminal.open();
-      if (stopMode === "idle" && stopArea.hidden === stoppable()) renderStop();
+      // Сессия ожила или закончилась: вопрос был уже не о том.
+      if (stopMode === "ask" && shownFor !== hideable()) stopMode = "idle";
+      if (stopMode === "idle" && (stopArea.hidden === stoppable() || shownFor !== hideable())) renderStop();
       view.tick(Date.now());
     },
     tick(now) {
