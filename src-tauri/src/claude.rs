@@ -1,6 +1,8 @@
 //! Единственное место, которое знает о Claude Code: где лежит бинарник,
 //! как его вызвать и как выглядит его JSON.
 
+mod args;
+
 use crate::strings::{say, t};
 use std::{
     io::Read,
@@ -18,16 +20,13 @@ use crate::{
     driver::Driver,
     error::{Code, Error, Result},
     shell_env,
-    terminal::{run_until, Outcome, Program},
+    terminal::Program,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Первый запуск поднимает фоновую службу Claude Code и занимает больше времени.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Занятая сессия ничем не показывает, что приняла текст. Обычно хватает 0,4 с.
-const BUSY_SETTLE: Duration = Duration::from_secs(4);
-/// Сразу после `stop` сессия ещё числится запущенной, и продолжение создаёт копию.
+/// Сразу после `stop` сессия ещё числится запущенной.
 const STOP_SETTLE: Duration = Duration::from_millis(1500);
 
 pub struct Claude {
@@ -78,12 +77,17 @@ impl Driver for Claude {
         list_sessions(&self.path()?)
     }
 
-    fn start(&self, project: &Path, prompt: &str) -> Result<String> {
-        start(&self.path()?, project, prompt, &self.hooks_file)
+    fn check_args(&self, args: &str) -> Result<bool> {
+        let args = args::read(args)?;
+        // Убрать параметры можно и без Claude Code.
+        if !args.words.is_empty() {
+            probe(&self.path()?, &args.words)?;
+        }
+        Ok(args.bypass)
     }
 
-    fn reply(&self, session: &Session, text: &str) -> Result<()> {
-        reply(&self.path()?, session, text)
+    fn start(&self, project: &Path, prompt: &str, args: &str) -> Result<String> {
+        start(&self.path()?, project, prompt, args, &self.hooks_file)
     }
 
     fn stop(&self, short_id: &str) -> Result<()> {
@@ -145,17 +149,34 @@ fn find_binary() -> Option<PathBuf> {
     shell_env::find("claude", Some(".claude/local"))
 }
 
+/// Принимает ли Claude Code параметры. Сам `--bg` отвечает успехом и на неверные, а сессия
+/// сразу падает. До модели проба не доходит: незнакомый параметр останавливает её раньше.
+fn probe(claude: &Path, own: &[String]) -> Result<()> {
+    let own = own.iter().map(|a| &**a);
+    let args: Vec<_> = ["-p"].into_iter().chain(own).chain(args::PROBE).collect();
+    // Настройки проекта в проверке не участвуют.
+    let (_, _, stderr) = output(claude, &args, Some(Path::new("/")), TIMEOUT)?;
+    args::verdict(&stderr)
+}
+
 /// Запускает фоновую сессию и возвращает её короткий идентификатор.
-/// Настройки из `settings` сессия помнит сама: при ответе и продолжении
-/// передавать их снова нельзя, иначе появится копия.
-fn start(claude: &Path, project: &Path, prompt: &str, settings: &Path) -> Result<String> {
+/// Параметры и настройки из `settings` сессия помнит сама.
+fn start(
+    claude: &Path,
+    project: &Path,
+    prompt: &str,
+    args: &str,
+    settings: &Path,
+) -> Result<String> {
+    let own = args::read(args)?.words;
     let settings = settings.to_string_lossy();
-    let out = run(
-        claude,
-        &["--bg", "--settings", &settings, "--", prompt],
-        Some(project),
-        START_TIMEOUT,
-    )?;
+    // Настройки после параметров человека: `--add-dir a b` забрал бы и текст задачи.
+    let args: Vec<_> = ["--bg"]
+        .into_iter()
+        .chain(own.iter().map(|a| &**a))
+        .chain(["--settings", &settings, "--", prompt])
+        .collect();
+    let out = run(claude, &args, Some(project), START_TIMEOUT)?;
     started_id(&out).ok_or_else(|| {
         t(
             "Claude Code не сообщил идентификатор сессии",
@@ -169,70 +190,6 @@ fn stop(claude: &Path, short_id: &str) -> Result<()> {
     run(claude, &["stop", short_id], None, TIMEOUT)?;
     thread::sleep(STOP_SETTLE);
     Ok(())
-}
-
-/// Отправляет текст фоновой сессии как её следующий ход.
-fn reply(claude: &Path, session: &Session, text: &str) -> Result<()> {
-    if session.kind == Kind::Interactive {
-        // `--resume` открыл бы вторую копию разговора.
-        return Err(t(
-            "Эта сессия открыта в твоём терминале, ответь там",
-            "This session is open in your terminal, reply there",
-        )
-        .into());
-    }
-    let cwd = Path::new(&session.cwd);
-    if !session.alive {
-        let args = ["--bg", "--resume", &session.id, "--", text];
-        let id = started_id(&run(claude, &args, Some(cwd), START_TIMEOUT)?);
-        if id != session.short_id {
-            let copy = id.unwrap_or_default();
-            return Err(say!(
-                "Claude Code отправил текст в копию сессии: {copy}",
-                "Claude Code sent the text to a copy of the session: {copy}"
-            )
-            .into());
-        }
-        return Ok(());
-    }
-    if matches!(session.phase, Phase::Waiting(r) if r != WaitReason::Unspecified) {
-        return Err(t(
-            "Сессия ждёт решения, ответь в её терминале",
-            "The session is waiting for a decision, answer in its terminal",
-        )
-        .into());
-    }
-    // Живой сессии команда отдаёт текст, только если запущена в терминале,
-    // и сразу открывает просмотр. Он не нужен, поэтому закрываем.
-    let program = Program {
-        bin: claude.into(),
-        args: ["--resume", &session.id, "--", text]
-            .map(String::from)
-            .into(),
-        cwd: cwd.into(),
-    };
-    // Доставку подтверждает сама сессия: из покоя она переходит к работе.
-    let was_working = session.phase == Phase::Working;
-    let started_working = || {
-        list_sessions(claude).is_ok_and(|all| {
-            all.iter()
-                .any(|s| s.id == session.id && s.phase == Phase::Working)
-        })
-    };
-    let outcome = run_until(&program, REPLY_TIMEOUT, |since_output| {
-        if was_working {
-            since_output > BUSY_SETTLE
-        } else {
-            started_working()
-        }
-    })?;
-    match outcome {
-        Outcome::Done | Outcome::Exited(true, _) => Ok(()),
-        Outcome::Exited(false, message) => Err(failure(&message)),
-        Outcome::TimedOut => Err(
-            t("Не вижу, что сессия приняла текст. Проверь в терминале, прежде чем повторять", "Can't confirm that the session received the text. Check the terminal before sending it again").into(),
-        ),
-    }
 }
 
 fn attach_args(short_id: &str) -> Vec<String> {
@@ -260,16 +217,6 @@ fn failure(stderr: &str) -> Error {
             .into(),
         };
     }
-    if stderr.contains("no saved transcript") {
-        return Error {
-            code: Code::NoTranscript,
-            message: t(
-                "Сессию остановили до первого ответа, продолжить её нельзя",
-                "The session was stopped before its first reply and can't be continued",
-            )
-            .into(),
-        };
-    }
     say!(
         "Claude Code завершился с ошибкой: {}",
         "Claude Code failed: {}",
@@ -279,6 +226,20 @@ fn failure(stderr: &str) -> Error {
 }
 
 fn run(claude: &Path, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> Result<String> {
+    let (success, stdout, stderr) = output(claude, args, cwd, timeout)?;
+    match success {
+        true => Ok(stdout),
+        false => Err(failure(&stderr)),
+    }
+}
+
+/// Успех, вывод и ошибки программы.
+fn output(
+    claude: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<(bool, String, String)> {
     let mut command = Command::new(claude);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -319,10 +280,8 @@ fn run(claude: &Path, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> R
             None => thread::sleep(Duration::from_millis(10)),
         }
     };
-    if !status.success() {
-        return Err(failure(&stderr.join().unwrap_or_default()));
-    }
-    Ok(stdout.join().unwrap_or_default())
+    let [stdout, stderr] = [stdout, stderr].map(|pipe| pipe.join().unwrap_or_default());
+    Ok((status.success(), stdout, stderr))
 }
 
 fn read_all(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
@@ -359,7 +318,7 @@ fn to_session(raw: RawSession) -> Option<Session> {
         name: raw.name.unwrap_or_default(),
         kind: match raw.kind.as_deref() {
             Some("background") => Kind::Background,
-            // Незнакомой сессии не пишем и считаем, что её терминал кто-то видит.
+            // Незнакомую сессию считаем той, чей терминал кто-то видит.
             _ => Kind::Interactive,
         },
         alive: raw.pid.is_some(),
@@ -373,6 +332,8 @@ fn phase(raw: &RawSession) -> Phase {
     match (raw.status.as_deref(), raw.state.as_deref()) {
         (Some("waiting"), _) => Phase::Waiting(wait_reason(raw.waiting_for.as_deref())),
         (Some("busy"), _) => Phase::Working,
+        // Ход закончен, диалога нет: последние слова нужно посмотреть, но отвечать не обязательно.
+        (Some("idle"), Some("blocked")) => Phase::Done,
         (_, Some("blocked")) => Phase::Waiting(wait_reason(raw.waiting_for.as_deref())),
         (_, Some("working")) => Phase::Working,
         (_, Some("done")) => Phase::Done,
@@ -438,22 +399,24 @@ mod tests {
             failure("Workspace not trusted. Run …").code,
             Code::Untrusted
         );
-        assert_eq!(
-            failure("Starting background service…\nThis session has no saved transcript — it was stopped").code,
-            Code::NoTranscript
-        );
         assert_eq!(failure("boom").code, Code::Other);
     }
 
     #[test]
-    fn reply_refuses_interactive_and_blocked_sessions() {
-        let json = r#"[{"sessionId":"a","kind":"interactive","pid":1,"status":"idle"},
-            {"sessionId":"b","id":"b","kind":"background","pid":1,"status":"waiting","waitingFor":"permission prompt"}]"#;
-        for s in parse_sessions(json).unwrap() {
-            // Путь не существует: до запуска дело дойти не должно.
-            let e = reply(Path::new("/нет"), &s, "x").unwrap_err();
-            assert!(e.message.contains("ответь"), "{e:?}");
-        }
+    fn a_finished_turn_is_not_a_question() {
+        let phase = |fields: &str| {
+            let json = format!(r#"[{{"sessionId":"a","kind":"background",{fields}}}]"#);
+            parse_sessions(&json).unwrap()[0].phase
+        };
+        assert_eq!(phase(r#""status":"idle","state":"blocked""#), Phase::Done);
+        assert_eq!(
+            phase(r#""status":"waiting","state":"blocked","waitingFor":"input needed""#),
+            Phase::Waiting(WaitReason::Answer)
+        );
+        assert_eq!(
+            phase(r#""state":"blocked""#),
+            Phase::Waiting(WaitReason::Unspecified)
+        );
     }
 }
 
@@ -490,25 +453,17 @@ mod live {
         let strange = env::temp_dir().join("made-untrusted");
         std::fs::create_dir_all(&strange).unwrap();
         assert_eq!(
-            start(&claude, &strange, "hi", &settings).unwrap_err().code,
+            start(&claude, &strange, "hi", "", &settings)
+                .unwrap_err()
+                .code,
             Code::Untrusted
         );
 
-        let prompt = "-1 + 3 = ? Reply with only the number";
-        let id = start(&claude, repo, prompt, &settings).unwrap();
-        let done = |s: &Session| s.phase == Phase::Done;
-        let session = wait_for(&claude, &id, "готово", done);
-
-        reply(
-            &claude,
-            &session,
-            "Run exactly this bash command: touch live.txt",
-        )
-        .unwrap();
-        let blocked = wait_for(&claude, &id, "разрешение", |s| {
+        let prompt = "-1 + 3 = ? Reply with only the number. Then run exactly this bash command: touch live.txt";
+        let id = start(&claude, repo, prompt, "", &settings).unwrap();
+        wait_for(&claude, &id, "разрешение", |s| {
             s.phase == Phase::Waiting(WaitReason::Permission)
         });
-        assert!(reply(&claude, &blocked, "x").is_err());
 
         // Ответ в терминале, как это сделает человек.
         let terminals = Terminals::default();
@@ -520,21 +475,17 @@ mod live {
         let tab = terminals.open(&program, 120, 40, |_| {}).unwrap();
         thread::sleep(Duration::from_secs(2));
         terminals.write(tab, "1");
-        wait_for(&claude, &id, "готово после разрешения", done);
+        wait_for(
+            &claude,
+            &id,
+            "готово после разрешения",
+            |s| s.phase == Phase::Done,
+        );
         terminals.close(tab);
         assert!(repo.join("live.txt").exists());
 
         stop(&claude, &id).unwrap();
-        let stopped = wait_for(&claude, &id, "остановка", |s| !s.alive);
-        reply(&claude, &stopped, "Reply with only OK").unwrap();
-        wait_for(
-            &claude,
-            &id,
-            "продолжение той же сессии",
-            |s| s.alive && done(s),
-        );
-
-        stop(&claude, &id).unwrap();
+        wait_for(&claude, &id, "остановка", |s| !s.alive);
         run(&claude, &["rm", &id], None, TIMEOUT).unwrap();
         std::fs::remove_file(repo.join("live.txt")).unwrap();
     }
@@ -607,9 +558,27 @@ mod live {
         };
 
         let prompt = "Use the AskUserQuestion tool to ask me 'Red or blue?' with options Red and Blue. Then run exactly this bash command: touch hook-main.txt . Then launch one general-purpose subagent with run_in_background true whose only job is to run exactly this bash command: touch hook-sub.txt . When it is finished, reply with the chosen colour only.";
-        let id = start(&claude, repo, prompt, &settings).unwrap();
+        // Последним стоит параметр, который берёт сколько угодно слов: хуки и текст задачи
+        // не должны ему достаться.
+        let args =
+            "--name 'made args' --model haiku --effort low --disallowedTools WebSearch WebFetch";
+        let driver = Claude::new(None, settings);
+        assert!(!driver.check_args(args).unwrap());
+        for bad in [
+            "--nope",
+            "--model",
+            "--effort extreme",
+            "--permission-mode x",
+        ] {
+            let e = driver.check_args(bad).unwrap_err();
+            eprintln!("{bad}: {}", e.message);
+        }
+        assert!(driver.check_args("--dangerously-skip-permissions").unwrap());
+        let id = driver.start(repo, prompt, args).unwrap();
 
         let a = wait(&id, "вопрос", &asked);
+        assert_eq!(see(&id).0.unwrap().session.name, "made args");
+        assert!(!a.bypass);
         assert!(
             matches!(&a.asks[0], Ask::Question { questions, .. } if questions[0].options.len() == 2)
         );

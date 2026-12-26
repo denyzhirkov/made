@@ -1,4 +1,4 @@
-//! Псевдотерминалы: открытые в окне и одноразовые.
+//! Псевдотерминалы, открытые в окне.
 
 use std::{
     collections::HashMap,
@@ -9,7 +9,6 @@ use std::{
         mpsc, Arc, Mutex, MutexGuard,
     },
     thread,
-    time::{Duration, Instant},
 };
 
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -131,65 +130,8 @@ impl Terminals {
     }
 }
 
-pub enum Outcome {
-    /// Программа сама завершилась: успех и её вывод без управляющих последовательностей.
-    Exited(bool, String),
-    /// Условие выполнено, программа закрыта.
-    Done,
-    /// Условие не выполнилось за отведённое время, программа закрыта.
-    TimedOut,
-}
-
-/// Запускает программу, которой нужен терминал, но не нужен человек, и держит её,
-/// пока `done` не вернёт `true`. `done` получает время с первого вывода.
-pub fn run_until(
-    program: &Program,
-    limit: Duration,
-    mut done: impl FnMut(Duration) -> bool,
-) -> Result<Outcome> {
-    let (master, mut child) = spawn(program, 120, 40)?;
-    let mut reader = master.try_clone_reader()?;
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut buf = [0; 4096];
-        while let Ok(n @ 1..) = reader.read(&mut buf) {
-            if tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-
-    let started = Instant::now();
-    let mut first_output = None;
-    let mut out = Vec::new();
-    let outcome = loop {
-        thread::sleep(Duration::from_millis(100));
-        loop {
-            match rx.try_recv() {
-                Ok(chunk) => {
-                    first_output.get_or_insert_with(Instant::now);
-                    out.extend(chunk);
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    let ok = child.wait()?.success();
-                    return Ok(Outcome::Exited(ok, plain(&String::from_utf8_lossy(&out))));
-                }
-            }
-        }
-        if first_output.is_some_and(|t: Instant| done(t.elapsed())) {
-            break Outcome::Done;
-        }
-        if started.elapsed() > limit {
-            break Outcome::TimedOut;
-        }
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    Ok(outcome)
-}
-
 /// Убирает последовательности ANSI и лишние пробелы.
+#[cfg(test)]
 pub fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -218,6 +160,7 @@ pub fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn sh(script: &str) -> Program {
         Program {
@@ -256,19 +199,5 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("got:hi") && out.contains("30 100"), "{out}");
         terminals.write(id, "поздно");
-    }
-
-    #[test]
-    fn run_until_tells_exit_condition_and_timeout() {
-        let ms = Duration::from_millis;
-        let run = |s, done: fn(Duration) -> bool| run_until(&sh(s), ms(700), done).unwrap();
-        let later = |t| t > Duration::from_millis(200);
-        assert!(matches!(run("echo нет; exit 1", later), Outcome::Exited(false, m) if m == "нет"));
-        assert!(matches!(run("echo да; sleep 5", later), Outcome::Done));
-        assert!(matches!(
-            run("echo да; sleep 5", |_| false),
-            Outcome::TimedOut
-        ));
-        assert!(matches!(run("sleep 5", |_| true), Outcome::TimedOut));
     }
 }

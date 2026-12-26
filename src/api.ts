@@ -1,5 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type { DragDropEvent } from "@tauri-apps/api/webview";
 
 export type WaitReason = "permission" | "answer" | "dialog" | "unspecified";
 export type Phase =
@@ -33,6 +35,8 @@ export interface Project {
   saved: boolean;
   /** Чем запускали здесь задачу в последний раз, до первой `claude`. */
   provider: Provider;
+  /** Просили ли здесь в последний раз не гасить сессию после завершения. */
+  keep: boolean;
 }
 
 export type StepKind = "read" | "edit" | "run" | "think" | "wait" | "other";
@@ -80,12 +84,20 @@ export interface Activity {
   /** Последние слова главного агента, когда ход закончен. Фоновые задачи при этом могут ещё идти. */
   summary: string | null;
   asks: Ask[];
+  /** Сессия работает без запросов разрешений: последний хук сообщил режим `bypassPermissions`. */
+  bypass: boolean;
 }
 
 /** Настройки поведения. Хранит бэкенд, действуют сразу, без перезапуска. */
 export interface Settings {
   /** Сколько минут ответ на запрос субагента из терминальной сессии ждём здесь, потом его покажет терминал. Целое, 1–60, по умолчанию 3. */
   handoverMinutes: number;
+  /** Спрашивать GitHub о новой версии при запуске и раз в день. По умолчанию да. */
+  checkUpdates: boolean;
+  /** Параметры запуска новых задач, как в командной строке: `--model opus --effort high`. По умолчанию пусто. */
+  claudeArgs: string;
+  /** То же для Codex. Принимаются только `-m`/`--model` и `-c`/`--config`. */
+  codexArgs: string;
 }
 
 export interface Snapshot {
@@ -114,10 +126,10 @@ export const onSnapshot = (handler: (s: Snapshot) => void) =>
 /** Все команды при ошибке отклоняют промис этим объектом. */
 export interface ApiError {
   /** `untrusted`: папке ещё не доверяют, нужен терминал `{ kind: "trust" }`. */
-  /** `no_transcript`: сессию остановили до первого ответа, продолжить её нельзя. */
   /** `no_microphone`: macOS не даёт MADE микрофон, поможет `openMicrophoneSettings`. */
   /** `no_model`: ни одной модели распознавания ещё нет. */
-  code: "untrusted" | "no_transcript" | "no_microphone" | "no_model" | "other";
+  /** `bypass`: параметры отключают запросы разрешений, сохранить их можно только с `consent`. */
+  code: "untrusted" | "no_microphone" | "no_model" | "bypass" | "other";
   message: string;
 }
 
@@ -125,12 +137,24 @@ export interface ApiError {
 export const pickProject = () => invoke<Project | null>("pick_project");
 export const removeProject = (path: string) => invoke<void>("remove_project", { path });
 
-/** Запускает фоновую сессию и возвращает её `shortId`. Карточка придёт со следующим снимком. */
-export const startTask = (projectPath: string, prompt: string, provider: Provider) =>
-  invoke<string>("start_task", { projectPath, prompt, provider });
+/**
+ * Запускает фоновую сессию и возвращает её `shortId`. Карточка придёт со следующим снимком.
+ * `keep`: Claude Code не погасит процесс после часа простоя, пока открыта MADE. На Codex не действует.
+ */
+export const startTask = (projectPath: string, prompt: string, provider: Provider, keep: boolean) =>
+  invoke<string>("start_task", { projectPath, prompt, provider, keep });
 
-/** Только для фоновых сессий. На открытый запрос разрешения или вопрос отвечают в терминале. */
-export const reply = (shortId: string, text: string) => invoke<void>("reply", { shortId, text });
+/** Файлы над окном. Пути известны, только когда они входят и когда их отпускают. */
+export const onFiles = (handler: (e: DragDropEvent) => void) => getCurrentWebview().onDragDropEvent((e) => handler(e.payload));
+export interface Found {
+  paths: string[];
+  /** Что не удалось приложить и почему. Остальное при этом в `paths`. */
+  problem: string | null;
+}
+/** Пути брошенных файлов. Те, что лежат во временной папке и скоро исчезнут, MADE копирует к себе. */
+export const takeFiles = (paths: string[]) => invoke<Found>("take_files", { paths });
+/** Читает буфер обмена, только по ⌘V: файлы из Finder или картинка, которую MADE сохраняет к себе. Есть текст или нет ни того ни другого: пусто. */
+export const pasteFiles = () => invoke<Found>("paste_files");
 export const stopSession = (shortId: string) => invoke<void>("stop_session", { shortId });
 
 export type TerminalTarget =
@@ -197,8 +221,36 @@ export const setSpill = (height: number) => invoke<boolean | null>("set_spill", 
 /** `true` — взять клавиатуру для своего ответа, `false` — вернуть приложению, в котором работал человек. */
 export const setKeyboard = (on: boolean) => invoke<void>("set_keyboard", { on });
 
-/** Сохраняет настройки целиком. Недопустимое значение отклоняется, прежние остаются. */
-export const setSettings = (settings: Settings) => invoke<void>("set_settings", { settings });
+/**
+ * Меняет только переданные поля. Недопустимое значение отклоняется, прежние остаются.
+ * Параметры запуска перед сохранением проверяет сам агент, это занимает до нескольких секунд.
+ * `consent`: человек прочитал предупреждение и согласен на параметры без запросов разрешений.
+ */
+export const setSettings = (change: Partial<Settings>, consent = false) => invoke<void>("set_settings", { change, consent });
+
+/** Новая версия MADE. Без нажатия она не скачивается и не ставится. */
+export type Update =
+  | { kind: "nothing" }
+  /** `notes` пришли из сети: показывать только как текст. Скачанная раньше версия ставится сразу. */
+  | { kind: "available"; version: string; notes: string }
+  /** `done` от 0 до 1. */
+  | { kind: "loading"; done: number }
+  /** Обновиться не вышло, прежняя версия работает. Можно попробовать ещё раз. */
+  | { kind: "failed"; message: string };
+
+export const getUpdate = () => invoke<Update>("update_state");
+export const onUpdate = (handler: (update: Update) => void) => listen<Update>("update", (e) => handler(e.payload));
+/** Спрашивает GitHub сейчас. Отклоняется, если узнать не вышло. */
+export const checkUpdates = () => invoke<Update>("check_updates");
+/** Скачивает и проверяет подпись. `false`: не вышло, причина в состоянии. */
+export const downloadUpdate = () => invoke<boolean>("download_update");
+/**
+ * Ставит скачанное и перезапускает MADE. Отклоняется, если сейчас что-то отправляется: скачанное остаётся.
+ * Если вернулась без ошибки, установить не вышло, причина в состоянии.
+ */
+export const installUpdate = () => invoke<void>("install_update");
+/** Страница последней версии в браузере. */
+export const openReleases = () => invoke<void>("open_releases");
 
 /** `whisper` точнее всех с английскими терминами, `tiny` самая маленькая, `gigaam` самая быстрая. */
 export type VoiceModelId = "whisper" | "tiny" | "gigaam";

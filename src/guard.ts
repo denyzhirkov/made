@@ -75,6 +75,8 @@ const SEE_THROUGH = "[role=tooltip].on";
 const STEP = { x: 40, y: 22 };
 /** У кнопок скруглены края: в самом углу попадание приходится мимо. */
 const INSET = 12;
+/** Дольше обычной паузы между нажатиями «Читать дальше». */
+const PAGED_MS = 900;
 
 /** Видимая часть элемента: без того, что уехало за край прокрутки. */
 function shownPart(root: HTMLElement) {
@@ -140,12 +142,27 @@ export function createGuard(root: HTMLElement, marks: Element[] = [], onChange: 
   let typed = false;
   /** Идёт нажатие в поле: сдвиг от него не чужой. */
   let typing = false;
+  /** Листали кнопкой: под курсором после прокрутки может оказаться решение. */
+  let paged = false;
   /** Кнопка мыши нажата, когда отвечать уже было можно: отпускание само ничего не решает. */
   let begun = false;
 
   const isSeen = () => !covered && seen.size >= marks.length;
+  const unread = () => looked && !covered && seen.size < marks.length;
+
+  /** Показывает следующую непрочитанную часть. Ничего не решает. */
+  function readOn() {
+    const mark = marks.find((m) => !seen.has(m));
+    if (!mark || !unread()) return;
+    paged = true;
+    if (mark === marks[0]) return mark.scrollIntoView({ block: "nearest" });
+    const area = mark.parentElement!;
+    area.scrollIntoView({ block: "nearest" });
+    area.scrollTop += area.clientHeight * 0.85;
+  }
   const stop = (e: Event) => {
     look();
+    if ((e.target as Element).closest(".read-on")) return;
     // Тишины после клавиш здесь не ждём: Enter сразу за текстом и есть ответ.
     const pressed = begun || e.type !== "click" || !(e as MouseEvent).detail;
     begun = false;
@@ -177,7 +194,7 @@ export function createGuard(root: HTMLElement, marks: Element[] = [], onChange: 
     covered = isCovered(root);
     const now = placesOf(root);
     if (covered || wasCovered || (hasMoved(places, now) && !typing)) {
-      since = performance.now();
+      since = Math.max(since, performance.now());
       set(false);
     }
     places = now;
@@ -187,6 +204,8 @@ export function createGuard(root: HTMLElement, marks: Element[] = [], onChange: 
     }
     const first = !looked;
     looked = true;
+    // Дочитали только что: ещё не всё прочитанное успели осмыслить.
+    if (seen.size !== before) since = Math.max(since, performance.now() + (paged ? PAGED_MS : 0));
     if (first || seen.size !== before) onChange();
     plan();
   }
@@ -214,7 +233,7 @@ export function createGuard(root: HTMLElement, marks: Element[] = [], onChange: 
     aside,
     reset(after) {
       set(false);
-      since = performance.now() + after;
+      since = Math.max(since, performance.now() + after);
       timer = window.setTimeout(look, after + SETTLE_MS);
     },
   };
@@ -222,7 +241,8 @@ export function createGuard(root: HTMLElement, marks: Element[] = [], onChange: 
   guard.reset(0);
   return {
     /** Осталось дочитать: начало или конец ещё не показывались. */
-    unread: () => looked && !covered && seen.size < marks.length,
+    unread,
+    readOn,
     dispose() {
       clearTimeout(timer);
       guards.delete(guard);

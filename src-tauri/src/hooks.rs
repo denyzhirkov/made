@@ -81,12 +81,15 @@ struct Raw {
     #[serde(default)]
     prompt_id: String,
     agent_id: Option<String>,
+    permission_mode: Option<String>,
     #[serde(default)]
     agent_type: String,
     #[serde(default)]
     tool_name: String,
     #[serde(default)]
     tool_input: Value,
+    #[serde(default)]
+    tool_response: Value,
     #[serde(default)]
     tool_use_id: String,
     #[serde(default)]
@@ -113,6 +116,9 @@ pub fn parse(body: &[u8], source: Source) -> Option<Event> {
             tool: raw.tool_name,
             input: raw.tool_input,
             ok: name == "PostToolUse",
+            agent: (raw.tool_response["status"] == "completed")
+                .then(|| raw.tool_response["agentId"].as_str().map(String::from))
+                .flatten(),
         },
         PERMISSION => EventKind::Permission {
             tool: raw.tool_name,
@@ -147,6 +153,7 @@ pub fn parse(body: &[u8], source: Source) -> Option<Event> {
             id,
             name: raw.agent_type,
         }),
+        bypass: raw.permission_mode.map(|mode| mode == "bypassPermissions"),
         kind,
     })
 }

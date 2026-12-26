@@ -2,7 +2,9 @@ import { startTask } from "./api.ts";
 import type { ApiError, Project, Snapshot } from "./api.ts";
 import { createAgentPicker } from "./agent-picker.ts";
 import { el } from "./dom.ts";
+import { promptOf } from "./draft.ts";
 import { createEntry } from "./entry.ts";
+import { createKeep } from "./keep.ts";
 import { createPicker } from "./picker.ts";
 import { strings } from "./strings.ts";
 
@@ -25,9 +27,15 @@ export function createCompose(options: {
     entry.input.focus();
   }
 
-  const agent = createAgentPicker(() => entry.input.focus());
+  const keep = createKeep(() => entry.input.focus());
+  /** Гасит простаивающие сессии только Claude Code, для Codex выбирать нечего. */
+  const showKeep = (project = picker.chosen) => keep.show(project && agent.of(project) === "claude" ? project : null);
+  const agent = createAgentPicker(() => entry.input.focus(), () => showKeep());
   const picker = createPicker({
-    onProject: agent.show,
+    onProject(project) {
+      agent.show(project);
+      showKeep(project);
+    },
     onChosen() {
       if (beginning) entry.status("");
       beginning = null;
@@ -37,13 +45,13 @@ export function createCompose(options: {
     onError: (message) => entry.status(message, "error"),
   });
   const entry = createEntry({
-    lead: el("div", { className: "leads" }, picker.root, agent.root),
+    lead: el("div", { className: "leads" }, picker.root, agent.root, keep.root),
     label: strings.newTask,
     placeholder: strings.newTask,
     submitLabel: strings.start,
     busyLabel: strings.starting,
     hint: "⌘N",
-    async onSubmit(text) {
+    async onSubmit(draft, ready) {
       awaited = null;
       const { chosen } = picker;
       if (!chosen) {
@@ -51,10 +59,12 @@ export function createCompose(options: {
         picker.open();
         return false;
       }
-      const project = { ...chosen, provider: agent.of(chosen) };
+      const project = { ...chosen, provider: agent.of(chosen), keep: keep.of(chosen) };
       try {
-        awaited = await startTask(project.path, text, project.provider);
+        await ready;
+        awaited = await startTask(project.path, promptOf(draft), project.provider, project.keep);
         agent.release(project);
+        keep.release(project);
         picker.remember(project);
         entry.status(strings.started(project.name));
         return true;
@@ -77,9 +87,10 @@ export function createCompose(options: {
     openPicker: picker.open,
     addProject: () => void picker.add(),
     begin,
-    /** Проект и агент те же, для которых спрашивали доверие, даже если выбор с тех пор сменили. */
+    /** Проект, агент и «не гасить» те же, для которых спрашивали доверие, даже если выбор с тех пор сменили. */
     sendAgain(project: Project) {
       agent.pick(project);
+      keep.pick(project);
       picker.choose(project);
       return entry.submit();
     },
@@ -98,7 +109,7 @@ export function createCompose(options: {
         const first = started.projectPath === beginning;
         beginning = null;
         // Не из середины перерисовки: экран сменится под ней.
-        if (first && !entry.input.value && options.mayInterrupt()) queueMicrotask(() => options.onBegun(started.id));
+        if (first && entry.empty && options.mayInterrupt()) queueMicrotask(() => options.onBegun(started.id));
       }
     },
   };

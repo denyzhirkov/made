@@ -1,5 +1,6 @@
 import type { Project, Snapshot } from "./api.ts";
 import { createAskSlot } from "./ask.ts";
+import { createBypass } from "./bypass.ts";
 import { createDrop, setDrop } from "./drops.ts";
 import { el, setText } from "./dom.ts";
 import { plural, reveal, tilde } from "./format.ts";
@@ -35,6 +36,9 @@ const others = ({ cards }: ProjectGroup) => (cards.length > 1 ? `, ${strings.and
 /** Claude не подписываем: это обычный случай. */
 const byline = ({ lead }: ProjectGroup) => (lead.provider === "claude" ? "" : strings.providers[lead.provider]);
 
+/** Отмечаем проект, даже если без разрешений работает не самая срочная его сессия. */
+const isBypassed = ({ cards }: ProjectGroup, { activity }: Snapshot) => cards.some((c) => activity[c.id]?.bypass);
+
 function createField(path: string, { onOpen, onReview }: Actions): Item {
   let project: ProjectGroup;
   const drop = createDrop(path, "idle");
@@ -42,8 +46,9 @@ function createField(path: string, { onOpen, onReview }: Actions): Item {
   const about = el("span", { className: "s" });
   const state = el("span");
   const by = el("span", { className: "by" });
+  const mark = createBypass();
   const meta = el("span", { className: "m num" }, state, el("span", { className: "visually-hidden", textContent: ", " }), by);
-  const open = el("button", { type: "button", className: "open", onclick: () => onOpen(project.lead.id) }, drop, name, about, meta);
+  const open = el("button", { type: "button", className: "open", onclick: () => onOpen(project.lead.id) }, drop, el("span", { className: "named" }, name, mark), about, meta);
   const review = el("button", { type: "button", className: "lk review", textContent: strings.reviewed, onclick: () => onReview(project.lead.id) });
   const root = el("li", { className: "pj" }, open, review);
   setHint(review, () => ({ dim: strings.space }));
@@ -62,6 +67,7 @@ function createField(path: string, { onOpen, onReview }: Actions): Item {
       setText(name, next.name);
       setText(about, reveal(subject(next.lead, snapshot.activity[next.lead.id])) || strings.untitled);
       setText(by, byline(next));
+      mark.hidden = !isBypassed(next, snapshot);
       open.dataset.id = next.lead.id;
       root.classList.toggle("hot", next.tone === "hot");
       root.classList.toggle("bad", next.tone === "bad");
@@ -75,16 +81,18 @@ function createQuiet(path: string, { onOpen }: Actions): Item {
   let project: ProjectGroup;
   const drop = createDrop(path, "idle");
   const text = el("span", { className: "el" });
-  const open = el("button", { type: "button", className: "open", onclick: () => onOpen(project.lead.id) }, drop, text);
+  const mark = createBypass();
+  const open = el("button", { type: "button", className: "open", onclick: () => onOpen(project.lead.id) }, drop, text, mark);
   const root = el("li", {}, open);
   setHint(open, () => ({ text: project.lead.name, dim: tilde(path) }));
   open.dataset.path = path;
   return {
     root,
     open,
-    update(next) {
+    update(next, snapshot) {
       project = next;
       setDrop(drop, path, next.tone, next.live);
+      mark.hidden = !isBypassed(next, snapshot);
       open.dataset.id = next.lead.id;
     },
     tick: (now) => setText(text, [project.name, phrase(project.lead, now), byline(project)].filter(Boolean).join(", ")),
@@ -114,7 +122,8 @@ export function createHome(actions: Actions) {
   const heroName = el("button", { type: "button", className: "open name" });
   const heroState = el("span", { className: "num" });
   const heroBy = el("span", { className: "by" });
-  const heroWho = el("p", { className: "who" }, heroName, heroState, heroBy);
+  const heroMark = createBypass();
+  const heroWho = el("p", { className: "who" }, heroName, heroState, heroMark, heroBy);
   const slot = createAskSlot(true);
   const title = el("h1", { className: "q" });
   const about = el("p", { className: "cmd" });
@@ -174,6 +183,7 @@ export function createHome(actions: Actions) {
       setDrop(heroDrop, lead.path, "hot", lead.live);
       setText(heroName, lead.name);
       setText(heroBy, byline(lead));
+      heroMark.hidden = !isBypassed(lead, snapshot);
       heroName.dataset.path = lead.path;
       heroName.dataset.id = card.id;
       const known = slot.show(placeOf(lead, card), activity?.asks ?? [], (id) => askerName(activity, id), openHero);

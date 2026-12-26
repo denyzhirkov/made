@@ -34,6 +34,10 @@ export const isReplied = (id: string) => states.get(id)?.busy || isAnswered(id);
 /** Ответ принят, хотя в снимке запрос ещё может быть открыт. */
 export const isAnswered = (id: string) => states.get(id)?.sent === true;
 
+/** Где остался ответ, который ещё не ушёл: начатый текст или сама отправка. */
+export const unsentAsk = () => [...states.values()]
+  .find((s) => s.busy || s.unsent || (!s.sent && [...s.chosen.flat(), ...s.own, s.reason].some((text) => text.trim())))?.place ?? null;
+
 /** Настолько снимок может отстать от ответа на команду: в нём запрос ещё открыт. */
 const LAG_MS = 1000;
 
@@ -91,6 +95,9 @@ export function createAsk(ask: Ask, options: {
   states.set(ask.id, state);
 
   const note = el("p", { className: "note", role: "status" });
+  // Стоит отдельно от решений: следующее нажатие на то же место не должно разрешить.
+  // Двойной щелчок пролистнул бы непрочитанное.
+  const readOn = el("button", { type: "button", className: "lk read-on", textContent: strings.readOn, onclick: (e: MouseEvent) => void (e.detail > 1 || guard.readOn()) });
   const root = el("section", { className: "ask", ariaLabel: strings.askLabel });
   const hint = el("p", { className: "from" });
   /** Меняется, пока человек печатает: из-за нового запроса поле не должно пересобираться. */
@@ -136,6 +143,10 @@ export function createAsk(ask: Ask, options: {
     note.textContent = state.busy ? strings.sending
       : state.sent ? strings.askSent
       : state.problem || (guard.unread() ? strings.readToEnd : "");
+    // Вопросы прокручиваются вместе со страницей, кнопка под ними не нужна.
+    const hide = ask.kind === "question" || !guard.unread() || state.busy || state.sent;
+    if (hide && document.activeElement === readOn) root.querySelector<HTMLElement>(".cmd-area")?.focus({ preventScroll: true });
+    readOn.hidden = hide;
     if (ask.kind === "question") refreshChoices();
   }
   let refreshChoices = () => {};
@@ -149,7 +160,7 @@ export function createAsk(ask: Ask, options: {
     );
   } else if (ask.kind === "permission") root.append(...permission(ask));
   else root.append(...questions(ask.questions));
-  root.append(note);
+  root.append(el("div", { className: "after" }, readOn, note));
 
   function permission({ id, tool, title: text, detail }: Extract<Ask, { kind: "permission" }>) {
     const reason = el("input", { type: "text", spellcheck: false, autocomplete: "off", placeholder: strings.reason, ariaLabel: strings.reason, value: state.reason });

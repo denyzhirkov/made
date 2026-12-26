@@ -1,11 +1,13 @@
 import { cancelRecording, onVoiceEnded, onVoiceLevel, openMicrophoneSettings, startRecording, stopRecording } from "./api.ts";
 import type { ApiError } from "./api.ts";
-import { el, errorText, setText, svg } from "./dom.ts";
+import { el, errorText, isEnter, setText, svg } from "./dom.ts";
 import { createDrop, setDrop } from "./drops.ts";
 import type { Action, Entry } from "./entry.ts";
 import { disturb, SETTLE_MS } from "./guard.ts";
+import type { Inlet } from "./session.ts";
 import { strings } from "./strings.ts";
 import { setHint } from "./tip.ts";
+import { oneLine } from "./typed.ts";
 import type { createVoiceModels } from "./voice-models.ts";
 import { elapsed, IDLE, isActive, step } from "./voice.ts";
 import type { Dictation, DictationEvent } from "./voice.ts";
@@ -17,14 +19,19 @@ interface Here {
   /** Чей вопрос на этом экране. */
   asker: string;
   entry: Entry | null;
+  inlet: Inlet | null;
   root: HTMLElement;
+  /** Место для хода записи и микрофона на экране без строки ввода. */
+  tools: HTMLElement | null;
 }
 /** Куда пойдёт текст. Решается в начале записи. */
 interface Target {
   key: string;
   name: string;
-  /** Поле запроса. `null`: строка ввода экрана. */
+  /** Поле запроса. `null`: строка ввода экрана или терминал. */
   ask: HTMLInputElement | null;
+  /** Терминал сессии `key`. */
+  typed: boolean;
 }
 
 const BEADS = 7;
@@ -37,11 +44,13 @@ interface Notice {
   sticky?: true;
 }
 
-/** Диктовка: кнопка в строке ввода, ход записи и текст в поле. Отправляет всегда человек. */
+/** Диктовка: кнопка, ход записи и текст в поле или в терминале сессии. Отправляет всегда человек. */
 export function createDictation(options: {
   here: () => Here;
   models: Pick<ReturnType<typeof createVoiceModels>, "known" | "open" | "refresh">;
   onLost: (title: string, text: string) => void;
+  /** Вставляет в терминал сессии `key`. */
+  onType: (key: string, name: string, text: string) => void;
 }) {
   let voice: Dictation = IDLE;
   let target: Target | null = null;
@@ -77,8 +86,6 @@ export function createDictation(options: {
     run?.();
   } });
   const note = el("div", { className: "voice-note" }, noted, act);
-  /** Для экрана без строки ввода. */
-  const foot = el("div", { className: "entry spare" });
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   let heard: number[] = [];
 
@@ -97,12 +104,14 @@ export function createDictation(options: {
       options.models.open();
       return false;
     }
-    if (!ask && !here.entry) {
-      notice = { text: strings.voiceNowhere };
+    const refusal = ask || here.entry ? null : here.inlet ? here.inlet.refusal() : strings.voiceNowhere;
+    if (refusal) {
+      notice = { text: refusal };
       return false;
     }
-    target = { key: here.key, name: ask ? here.asker : here.name, ask };
-    field()?.focus();
+    target = { key: here.key, name: ask ? here.asker : here.name, ask, typed: !ask && !here.entry };
+    if (target.typed) here.inlet!.focus();
+    else field()?.focus();
     return true;
   }
 
@@ -185,9 +194,13 @@ export function createDictation(options: {
     } else notice = { text: errorText(error), tone: "error" };
   }
 
+  /** То же, но и терминал: его отмечают, пока идёт запись. */
+  const place = () => (target?.typed && target.key === options.here().key ? options.here().inlet?.root : field()) ?? null;
+
   function insert(text: string) {
+    if (target!.typed) return options.onType(target!.key, target!.name, oneLine(text));
     const place = field();
-    if (!place) return options.onLost((target!.ask ? strings.textLost : strings.voiceLost)(target!.name), text);
+    if (!place) return options.onLost(strings.textLost(target!.name), text);
     if (target!.ask) {
       place.value = [place.value.trimEnd(), text.replace(/\s+/g, " ")].filter(Boolean).join(" ");
       place.dispatchEvent(new Event("input", { bubbles: true }));
@@ -225,13 +238,13 @@ export function createDictation(options: {
   function render() {
     const here = options.here();
     const active = isActive(voice);
-    const place = active ? field() : null;
-    const own = here.entry !== null && place === here.entry.input;
-    here.entry?.root.classList.toggle("voiced", own);
-    if (marked !== place) {
+    const next = active ? place() : null;
+    here.entry?.root.classList.toggle("voiced", next === here.entry?.input);
+    if (!here.entry) here.root.classList.toggle("voiced", active);
+    if (marked !== next) {
       marked?.classList.remove("dictating");
-      place?.classList.add("dictating");
-      marked = place;
+      next?.classList.add("dictating");
+      marked = next;
     }
     mic.ariaLabel = active ? strings.dictateEnd : strings.dictate;
     mic.ariaPressed = String(voice.kind === "recording");
@@ -253,12 +266,16 @@ export function createDictation(options: {
     setText(noted, notice?.text ?? "");
     act.hidden = !notice?.action;
     setText(act, notice?.action?.label ?? "");
-    foot.hidden = !active && !notice;
   }
 
   window.addEventListener("keydown", (e) => {
     // Если сочетание занято другой программой, оно дойдёт сюда и нажало бы кнопку под фокусом.
     if (e.code === "Space" && e.ctrlKey && e.altKey) e.preventDefault();
+    // Недописанное не отправляется и из терминала.
+    if (isEnter(e) && isActive(voice) && target?.typed && target.key === options.here().key && (e.target as Element).closest(".screen")) {
+      e.preventDefault();
+      return e.stopPropagation();
+    }
     if (e.key !== "Escape" || e.isComposing) return;
     // Удержанный Esc после отмены не должен закрывать экран.
     const mine = isActive(voice) || (e.repeat && escaping);
@@ -275,11 +292,14 @@ export function createDictation(options: {
     e.preventDefault();
     e.stopPropagation();
   }, true);
-  document.addEventListener("input", () => {
+  const typing = () => {
     if (!notice || notice.sticky) return;
     notice = null;
     render();
-  });
+  };
+  document.addEventListener("input", typing);
+  // Из терминала `input` не приходит. С ⌘ не печатают: так текст сообщения копируют.
+  document.addEventListener("keydown", (e) => !e.metaKey && (e.target as Element).closest(".screen") && typing(), true);
 
   void onVoiceLevel((value) => voice.kind === "recording" && hear(value));
   void onVoiceEnded(() => send("ended"));
@@ -292,7 +312,7 @@ export function createDictation(options: {
     say,
     /** Экран сменился: кнопка и ход записи переходят на новый. */
     place() {
-      const { entry, root } = options.here();
+      const { entry, inlet, root, tools } = options.here();
       // Сообщение, пришедшее в свёрнутую панель, ещё никто не видел.
       if (document.body.dataset.m !== "cap" && !notice?.sticky) notice = null;
       if (entry) {
@@ -300,9 +320,10 @@ export function createDictation(options: {
         entry.input.after(bar);
         entry.well.append(mic);
       } else {
-        foot.replaceChildren(note, bar);
-        root.append(foot);
-        mic.remove();
+        root.append(note);
+        tools?.prepend(bar);
+        if (inlet) tools?.append(mic);
+        else mic.remove();
       }
       render();
     },

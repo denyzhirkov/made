@@ -1,6 +1,6 @@
 [package]
 name = "made"
-version = "0.2.0"
+version = "0.3.0"
 description = "macOS shell over Claude Code and Codex sessions: see who is waiting for you and answer in one click"
 license = "GPL-3.0-only"
 repository = "https://github.com/denyzhirkov/made"
@@ -17,13 +17,18 @@ serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSBitmapImageRep", "NSImageRep", "NSPasteboard"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioRecorder", "AVAudioSettings"] }
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
+# TLS системный: он уже есть в macOS и знает её сертификаты.
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }
 portable-pty = "0.9"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# Значения `-c` для Codex в том же виде, в каком их читает он сам.
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 tokio = { version = "1", default-features = false, features = ["net", "sync", "time"] }
 # Codex говорит по WebSocket поверх unix-сокета. Нужно только рукопожатие, без TLS и сети.
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }

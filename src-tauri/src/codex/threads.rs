@@ -351,6 +351,7 @@ impl Threads {
                 id: id.into(),
                 name: thread.name.clone(),
             }),
+            bypass: None,
             kind,
         })
     }
@@ -494,6 +495,7 @@ impl Threads {
                 tool,
                 input,
                 ok: item["status"] == "completed",
+                agent: None,
             },
             false => EventKind::ToolStart {
                 id: key,
@@ -535,6 +537,7 @@ impl Threads {
                 tool: "TaskUpdate".into(),
                 input: json!({ "taskId": number, "subject": text, "status": status }),
                 ok: true,
+                agent: None,
             }
         });
         all.filter_map(|kind| self.event(id, kind)).collect()

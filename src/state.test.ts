@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Card, Project, Snapshot } from "./api.ts";
-import { canReply, headline, isOutdated, neighbor, nextAsking, settleProject, settleProvider, survivor } from "./state.ts";
+import { gainedTrust, headline, isOutdated, neighbor, nextAsking, settleProject, settleProvider, survivor } from "./state.ts";
 
 const card = (id: string, group: Card["group"], alive = true) => ({ id, group, alive }) as Card;
 
@@ -33,7 +33,7 @@ test("headline не обещает спокойствия на устаревш�
 });
 
 test("settleProject ждёт первого опроса и не трогает выбор человека", () => {
-  const [a, b, c] = ["/a", "/b", "/c"].map((path): Project => ({ path, name: path, saved: false, provider: "claude" }));
+  const [a, b, c] = ["/a", "/b", "/c"].map((path): Project => ({ path, name: path, saved: false, provider: "claude", keep: false }));
   assert.equal(settleProject(null, "/b", { projects: [a], loaded: false }), null);
   assert.equal(settleProject(null, "/b", { projects: [a, b], loaded: true }), b);
   assert.equal(settleProject(null, "/b", { projects: [a, b], loaded: false }), b);
@@ -55,17 +55,6 @@ test("isOutdated отбрасывает только более старые с�
   assert.equal(isOutdated(at(3), at(2)), false);
 });
 
-test("canReply отказывает только открытому запросу живой сессии и интерактивным", () => {
-  const of = (phase: Card["phase"], alive = true, kind: Card["kind"] = "background") => canReply({ phase, alive, kind } as Card);
-  for (const reason of ["permission", "answer", "dialog"] as const) {
-    assert.equal(of({ kind: "waiting", reason }), false);
-    assert.equal(of({ kind: "waiting", reason }, false), true);
-  }
-  assert.equal(of({ kind: "waiting", reason: "unspecified" }), true);
-  for (const kind of ["working", "done", "failed", "stopped", "idle", "unknown"] as const) assert.equal(of({ kind }), true);
-  assert.equal(of({ kind: "idle" }, true, "interactive"), false);
-});
-
 test("neighbor ходит по сетке, а не по списку", () => {
   const box = (left: number, top: number) => ({ left, top, width: 80, height: 40, right: left + 80, bottom: top + 40 }) as DOMRect;
   const grid = [box(0, 0), box(100, 0), box(0, 100), box(100, 100)];
@@ -75,4 +64,14 @@ test("neighbor ходит по сетке, а не по списку", () => {
   assert.equal(from(3, "up"), 1);
   assert.equal(from(1, "right"), -1);
   assert.equal(from(2, "down"), -1);
+});
+
+test("gainedTrust замечает только новую живую сессию терминала в этой папке", () => {
+  const session = (id: string, own: Partial<Card> = {}): Card =>
+    ({ ...card(id, "calm"), provider: "claude", kind: "interactive", projectPath: "/a", ...own });
+  const old = session("old");
+  assert.equal(gainedTrust([old, session("new")], [old], "/a"), true);
+  assert.equal(gainedTrust([old], [old], "/a"), false);
+  for (const own of [{ projectPath: "/b" }, { kind: "background" }, { alive: false }, { provider: "codex" }] as Partial<Card>[])
+    assert.equal(gainedTrust([session("new", own)], [], "/a"), false);
 });

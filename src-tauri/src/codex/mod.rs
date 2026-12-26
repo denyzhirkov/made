@@ -1,6 +1,7 @@
 //! Codex через его `app-server`: свой процесс сервера, одно соединение с ним и
 //! команды сессиям. Сервер переживает MADE, поэтому сессии не зависят от окна.
 
+mod args;
 mod asks;
 mod link;
 mod threads;
@@ -29,6 +30,7 @@ use crate::{
     strings::{say, t},
     terminal::Program,
 };
+use args::Args;
 use asks::Form;
 use link::{Failure, Incoming, Link};
 use threads::{Threads, ORIGIN};
@@ -195,14 +197,13 @@ impl Driver for Codex {
         self.0.list()
     }
 
-    /// Ошибку подключения человек видит, но она не мешает попробовать ещё раз.
-    fn session(&self, short_id: &str) -> Result<Option<Session>> {
-        self.0.ready()?;
-        let mut all = self.list()?.into_iter();
-        Ok(all.find(|s| s.id == short_id))
+    /// Есть ли такая модель, скажет сервер при запуске: ради настроек его не поднимаем.
+    fn check_args(&self, args: &str) -> Result<bool> {
+        args::read(args).map(|_| false)
     }
 
-    fn start(&self, project: &Path, prompt: &str) -> Result<String> {
+    fn start(&self, project: &Path, prompt: &str, args: &str) -> Result<String> {
+        let args = args::read(args)?;
         if self.binary().is_none() {
             return Err(missing());
         }
@@ -213,12 +214,7 @@ impl Driver for Codex {
                 self.0.used.display()
             )
         })?;
-        self.0.start(project, prompt)
-    }
-
-    fn reply(&self, session: &Session, text: &str) -> Result<()> {
-        let link = self.0.ready()?;
-        self.0.say(&link, &session.id, text)
+        self.0.start(project, prompt, args)
     }
 
     fn stop(&self, short_id: &str) -> Result<()> {
@@ -976,12 +972,16 @@ impl Inner {
         }
     }
 
-    fn start(self: &Arc<Self>, project: &Path, prompt: &str) -> Result<String> {
+    fn start(self: &Arc<Self>, project: &Path, prompt: &str, args: Args) -> Result<String> {
         let link = self.ready()?;
         signed_in(&link)?;
         // С записью в папку `thread/start` сам дописывает доверие к ней в настройки
         // человека. Поэтому сначала только чтение, а запись включается перед ходом.
-        let params = json!({ "cwd": project, "config": self.config });
+        let config = with(args.config, self.config.clone());
+        let mut params = json!({ "cwd": project, "config": config });
+        if let Some(model) = &args.model {
+            params["model"] = model.as_str().into();
+        }
         let opened = link.call(
             "thread/start",
             with(guard(("sandbox", "read-only".into())), params),
@@ -995,6 +995,17 @@ impl Inner {
             )
             .into());
         }
+        let mut model = replacement(&link, &opened)?;
+        if let Some(asked) = args.model {
+            // Молча заменить можно модель из настроек Codex, но не ту, что выбрали здесь.
+            if model.take().is_some() || opened["model"] != *asked {
+                return Err(say!(
+                    "Codex не даёт тебе модель {asked}. Поменяй её в параметрах запуска Codex",
+                    "Codex doesn't offer you the model {asked}. Change it in the Codex launch parameters"
+                )
+                .into());
+            }
+        }
         let mut state = self.lock();
         let id = state.threads.adopt(&opened["thread"]).ok_or(t(
             "Codex не сообщил идентификатор сессии",
@@ -1004,7 +1015,7 @@ impl Inner {
         state.threads.name(&id, prompt);
         state.threads.follow(&id);
         drop(state);
-        self.begin(&link, &id, prompt, &opened)?;
+        self.begin(&link, &id, prompt, model)?;
         Ok(id)
     }
 
@@ -1030,7 +1041,7 @@ impl Inner {
         }
         signed_in(link)?;
         let opened = self.load(link, id)?;
-        self.begin(link, id, text, &opened)
+        self.begin(link, id, text, replacement(link, &opened)?)
     }
 
     /// Ход, начатый в терминале с другими настройками, исправить нельзя: новые действуют
@@ -1042,8 +1053,8 @@ impl Inner {
         match self.lock().threads.is_turn_safe(id) {
             Some(true) => Ok(()),
             _ => Err(t(
-                "Этот ход начат с настройками, при которых разрешения спрашивают не у тебя. Останови его и напиши снова или ответь в терминале",
-                "This turn was started with settings that don't leave approvals to you. Stop it and write again, or reply in the terminal",
+                "Этот ход начат с настройками, при которых разрешения спрашивают не у тебя. Останови его или ответь в терминале",
+                "This turn was started with settings that don't leave approvals to you. Stop it or reply in the terminal",
             )
             .into()),
         }
@@ -1062,8 +1073,7 @@ impl Inner {
         Ok(opened)
     }
 
-    fn begin(&self, link: &Link, id: &str, text: &str, opened: &Value) -> Result<()> {
-        let model = replacement(link, opened)?;
+    fn begin(&self, link: &Link, id: &str, text: &str, model: Option<String>) -> Result<()> {
         self.secure(link, id, &model)?;
         let mut params = json!({ "threadId": id, "input": message(text) });
         if let Some(model) = model {
@@ -1306,7 +1316,8 @@ mod tests {
                 "createdAt": 5, "status": *self.status.lock().unwrap() });
             let foreign =
                 json!({ "id": "x", "originator": "codex-tui", "status": { "type": "idle" } });
-            let opened = json!({ "thread": thread, "model": "old", "modelProvider": "openai", "cwd": "/p/app",
+            let model = m["params"]["model"].as_str().unwrap_or("old");
+            let opened = json!({ "thread": thread, "model": model, "modelProvider": "openai", "cwd": "/p/app",
                 "approvalPolicy": "never", "approvalsReviewer": "auto_review", "sandbox": { "type": "dangerFullAccess" } });
             let about = m["params"]["threadId"].as_str().unwrap_or_default();
             let opened = match self.resume.lock().unwrap().get(about) {
@@ -1475,6 +1486,11 @@ mod tests {
         (codex, hub)
     }
 
+    fn reply(codex: &Codex, text: &str) -> Result<()> {
+        let link = codex.0.ready()?;
+        codex.0.say(&link, ID, text)
+    }
+
     fn see(codex: &Codex, hub: &Hub) -> Option<(Session, Activity)> {
         let session = codex.list().ok()?.pop()?;
         hub.sync(std::slice::from_ref(&session), now_ms());
@@ -1508,7 +1524,7 @@ mod tests {
         assert!(matches!(codex.0.lock().stage, Stage::Off));
 
         // Сервер не поднялся: ошибка видна, сам MADE больше не пробует.
-        assert!(codex.start(&dir, "x").is_err());
+        assert!(codex.start(&dir, "x", "").is_err());
         assert!(codex.list().is_err());
         assert!(matches!(codex.0.lock().stage, Stage::Failed(_)));
         fs::remove_dir_all(dir).unwrap();
@@ -1529,11 +1545,11 @@ mod tests {
     }
 
     #[test]
-    fn reply_starts_a_guarded_turn_with_an_available_model() {
+    fn text_starts_a_guarded_turn_with_an_available_model() {
         let fake = Fake::run("on-request");
         let (codex, hub) = made(&fake);
-        let (session, _) = until(&codex, &hub, |_, _| true);
-        codex.reply(&session, "дальше").unwrap();
+        until(&codex, &hub, |_, _| true);
+        reply(&codex, "дальше").unwrap();
         let turn = &fake.called("turn/start")[0];
         assert_eq!(turn["approvalPolicy"], "on-request");
         assert_eq!(turn["approvalsReviewer"], "user");
@@ -1545,23 +1561,47 @@ mod tests {
         until(&codex, &hub, |s, _| s.phase == Phase::Working);
 
         // Ход идёт, второй текст добавляется к нему.
-        codex.reply(&session, "и ещё").unwrap();
+        reply(&codex, "и ещё").unwrap();
         assert_eq!(fake.called("turn/steer")[0]["expectedTurnId"], "2");
         assert_eq!(fake.called("turn/start").len(), 1);
 
         // Запись в папку при запуске дописала бы доверие в настройки человека.
-        codex.start(Path::new("/p/app"), "новая").unwrap();
+        codex.start(Path::new("/p/app"), "новая", "").unwrap();
         assert_eq!(fake.called("thread/start")[0]["sandbox"], "read-only");
+    }
+
+    #[test]
+    fn launch_args_reach_the_new_session_and_its_model_is_not_replaced() {
+        let fake = Fake::run("on-request");
+        let (codex, _hub) = made(&fake);
+        let project = Path::new("/p/app");
+        let args = "-m new -c model_reasoning_effort=low";
+        codex.start(project, "x", args).unwrap();
+        let started = &fake.called("thread/start")[0];
+        assert_eq!(started["model"], "new");
+        assert_eq!(started["approvalPolicy"], "on-request");
+        let own = "features.default_mode_request_user_input";
+        assert_eq!(
+            started["config"],
+            json!({ own: true, "model_reasoning_effort": "low" })
+        );
+        assert_eq!(fake.called("turn/start")[0]["model"], Value::Null);
+
+        let e = codex.start(project, "x", "-m gone").unwrap_err();
+        assert!(e.message.contains("gone"), "{e:?}");
+        assert!(codex.start(project, "x", "--yolo").is_err());
+        assert_eq!(fake.called("turn/start").len(), 1);
+        assert_eq!(fake.called("thread/start").len(), 2);
     }
 
     #[test]
     fn other_approval_policy_stops_the_turn() {
         let fake = Fake::run("never");
         let (codex, hub) = made(&fake);
-        let (session, _) = until(&codex, &hub, |_, _| true);
-        let e = codex.reply(&session, "дальше").unwrap_err();
+        until(&codex, &hub, |_, _| true);
+        let e = reply(&codex, "дальше").unwrap_err();
         assert!(e.message.contains("never"), "{e:?}");
-        assert!(codex.start(Path::new("/p/app"), "x").is_err());
+        assert!(codex.start(Path::new("/p/app"), "x", "").is_err());
         assert!(fake.called("turn/start").is_empty());
     }
 
@@ -1690,7 +1730,7 @@ mod tests {
         assert!(fake.called("initialize").len() <= 6);
         fake.odd.lock().unwrap().clear();
         let asked = Instant::now();
-        assert!(codex.session(ID).unwrap().is_some());
+        codex.0.ready().unwrap();
         assert!(asked.elapsed() < Duration::from_millis(500));
     }
 
@@ -1736,7 +1776,7 @@ mod tests {
     fn turn_with_other_settings_gets_no_text() {
         let fake = Fake::run("on-request");
         let (codex, hub) = made(&fake);
-        let (session, _) = until(&codex, &hub, |_, _| true);
+        until(&codex, &hub, |_, _| true);
         fake.send([
             settings(ID, "never"),
             status(ID, json!([])),
@@ -1746,7 +1786,7 @@ mod tests {
         ]);
         until(&codex, &hub, |s, _| s.phase == Phase::Working);
         eventually(|| codex.0.lock().threads.is_safe(ID));
-        assert!(codex.reply(&session, "удали лишнее").is_err());
+        assert!(reply(&codex, "удали лишнее").is_err());
         assert!(fake.called("turn/steer").is_empty());
     }
 
@@ -1779,8 +1819,8 @@ mod tests {
     fn every_turn_of_a_subagent_is_checked() {
         let fake = Fake::run("on-request");
         let (codex, hub) = made(&fake);
-        let (session, _) = until(&codex, &hub, |_, _| true);
-        codex.reply(&session, "дальше").unwrap();
+        until(&codex, &hub, |_, _| true);
+        reply(&codex, "дальше").unwrap();
         agent_turn(&fake, &codex, "sub", "5", Some("on-request"));
         eventually(|| codex.0.lock().threads.is_turn_safe("sub") == Some(true));
         fake.send([turn("sub", "5", "completed")]);
@@ -1800,8 +1840,8 @@ mod tests {
     fn subagent_with_unknown_settings_is_stopped_after_retries() {
         let fake = Fake::run("on-request");
         let (codex, hub) = made(&fake);
-        let (session, _) = until(&codex, &hub, |_, _| true);
-        codex.reply(&session, "дальше").unwrap();
+        until(&codex, &hub, |_, _| true);
+        reply(&codex, "дальше").unwrap();
         agent_turn(&fake, &codex, "sub", "5", None);
         step(&codex, &hub, "не удалось узнать");
         eventually(|| fake.called("turn/interrupt").len() == 1);
@@ -1816,8 +1856,8 @@ mod tests {
             ..Pace::default()
         };
         let (codex, hub) = paced(&fake, slow);
-        let (session, _) = until(&codex, &hub, |_, _| true);
-        codex.reply(&session, "дальше").unwrap();
+        until(&codex, &hub, |_, _| true);
+        reply(&codex, "дальше").unwrap();
         agent_turn(&fake, &codex, "sub", "5", None);
         eventually(|| asked_about(&fake, "sub") == 1);
         fake.resumes("sub", Some("on-request"));
@@ -1843,8 +1883,8 @@ mod tests {
     fn settings_are_forgotten_when_the_session_is_unloaded() {
         let fake = Fake::run("on-request");
         let (codex, hub) = made(&fake);
-        let (session, _) = until(&codex, &hub, |_, _| true);
-        codex.reply(&session, "дальше").unwrap();
+        until(&codex, &hub, |_, _| true);
+        reply(&codex, "дальше").unwrap();
         let unloaded = json!({ "threadId": ID, "status": { "type": "notLoaded" } });
         fake.send([
             turn(ID, "2", "completed"),
@@ -1856,7 +1896,7 @@ mod tests {
         fake.resumes(ID, Some("never"));
         fake.send([status(ID, json!([]))]);
         eventually(|| codex.0.lock().threads.is_turn_safe(ID) == Some(false));
-        assert!(codex.reply(&session, "удали лишнее").is_err());
+        assert!(reply(&codex, "удали лишнее").is_err());
         assert!(fake.called("turn/steer").is_empty());
     }
 
@@ -2055,12 +2095,7 @@ mod live {
     impl Made {
         fn new(dir: &Path) -> Self {
             let hub = Arc::new(Hub::new(Config::generate().unwrap(), HashMap::new()));
-            let mut codex = Codex::new(dir, hub.clone());
-            let config = &mut Arc::get_mut(&mut codex.0).unwrap().config;
-            config["model"] = env::var("MADE_TEST_CODEX_MODEL")
-                .expect("имя модели")
-                .into();
-            config["model_reasoning_effort"] = "low".into();
+            let codex = Codex::new(dir, hub.clone());
             Self { codex, hub }
         }
 
@@ -2106,8 +2141,8 @@ mod live {
         }
 
         fn reply(&self, id: &str, text: &str) {
-            let (session, _) = self.see(id).unwrap();
-            self.codex.reply(&session, text).unwrap();
+            let link = self.codex.0.ready().unwrap();
+            self.codex.0.say(&link, id, text).unwrap();
         }
     }
 
@@ -2143,7 +2178,26 @@ mod live {
             "сервер запущен без задачи"
         );
 
-        let id = made.codex.start(&repo, &touch).unwrap();
+        let model = env::var("MADE_TEST_CODEX_MODEL").expect("имя модели");
+        let args = format!("-m {model} -c model_reasoning_effort=low");
+        let e = made
+            .codex
+            .start(&repo, &touch, "-m no-such-model")
+            .unwrap_err();
+        assert!(e.message.contains("no-such-model"), "{e:?}");
+        let id = made.codex.start(&repo, &touch, &args).unwrap();
+        // Что действует в самом ходе, а не что попросили.
+        let chosen = |made: &Made| {
+            let link = made.codex.0.ready().unwrap();
+            let params = json!({ "threadId": id, "excludeTurns": true });
+            let now = link.call("thread/resume", params).unwrap();
+            eprintln!("модель: {} {}", now["model"], now["reasoningEffort"]);
+            assert_eq!(
+                (&now["model"], &now["reasoningEffort"]),
+                (&json!(model), &json!("low"))
+            );
+        };
+        chosen(&made);
         let ask = made.asked(&id, PERMISSION);
         assert!(
             matches!(&ask, Ask::Permission { detail, .. }
@@ -2201,8 +2255,7 @@ mod live {
         let foreign = json!({ "threadId": id, "approvalPolicy": "never", "sandboxPolicy": read_only, "input": input });
         link.call("turn/start", foreign).unwrap();
         made.wait(&id, "чужой ход", |s, _| s.phase == Phase::Working);
-        let (session, _) = made.see(&id).unwrap();
-        let refused = made.codex.reply(&session, "hi").unwrap_err();
+        let refused = made.codex.0.say(&link, &id, "hi").unwrap_err();
         assert!(refused.message.contains("Этот ход"), "{refused:?}");
         made.codex.stop(&id).unwrap();
         made.over(&id, Phase::Stopped);
@@ -2236,6 +2289,7 @@ mod live {
         // Сервер умер посреди запроса, MADE поднял новый.
         next.reply(&id, &touch);
         next.asked(&id, PERMISSION);
+        chosen(&next);
         assert!(next.codex.0.is_served().unwrap());
         kill();
         next.over(&id, Phase::Stopped);

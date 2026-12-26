@@ -1,10 +1,10 @@
-import { getVersion } from "@tauri-apps/api/app";
 import { planHooks, setClaudePath, setSettings } from "./api.ts";
-import type { Settings, Snapshot } from "./api.ts";
+import type { Provider, Settings, Snapshot } from "./api.ts";
 import { el, errorText, isEnter, setText } from "./dom.ts";
+import { createLaunchArgs } from "./launch-args.ts";
 import { chooseLanguage, language, strings } from "./strings.ts";
 
-export const DEFAULT_SETTINGS: Settings = { handoverMinutes: 3 };
+export const DEFAULT_SETTINGS: Settings = { handoverMinutes: 3, checkUpdates: true, claudeArgs: "", codexArgs: "" };
 const HANDOVER = { min: 1, max: 60 };
 
 /** Целое число с шагом. Сохраняется сразу, при отказе возвращается прежнее. */
@@ -70,8 +70,37 @@ function numberRow(options: { label: string; hint: string; unit: string; min: nu
   );
 }
 
-export function createSettings(options: { onHooks: (install: boolean) => void; voice: HTMLElement }) {
+/** Сохраняется сразу, при отказе возвращается прежнее. */
+function switchRow(options: { label: string; hint: string; value: boolean; save: (value: boolean) => Promise<void> }) {
+  const problem = el("p", { className: "error", role: "alert" });
+  const node = el("button", { type: "button", className: "switch", role: "switch", ariaLabel: options.label, ariaChecked: String(options.value), async onclick() {
+    if (node.ariaBusy === "true") return;
+    const next = node.ariaChecked !== "true";
+    node.ariaBusy = "true";
+    node.ariaChecked = String(next);
+    problem.textContent = "";
+    try {
+      await options.save(next);
+    } catch (error) {
+      node.ariaChecked = String(!next);
+      problem.textContent = errorText(error);
+    }
+    node.ariaBusy = "false";
+  } });
+  return el("div", { className: "option" },
+    el("div", {}, el("p", { className: "option-name", textContent: options.label }), el("p", { className: "hint", textContent: options.hint }), problem), node);
+}
+
+export function createSettings(options: {
+  onHooks: (install: boolean) => void;
+  voice: HTMLElement;
+  version: HTMLElement;
+  /** Настройки закрыли, а в поле осталось несохранённое. */
+  onUnsaved: (title: string, text: string) => void;
+}) {
   const root = el("dialog", { className: "settings", ariaLabel: strings.settings });
+  const launch: Record<Provider, ReturnType<typeof createLaunchArgs>> = { claude: createLaunchArgs("claude", options), codex: createLaunchArgs("codex", options) };
+  root.addEventListener("close", () => Object.values(launch).forEach((args) => args.close()));
 
   /** Подключены ли сессии, запущенные в обычном терминале. */
   function hooksRow() {
@@ -96,8 +125,10 @@ export function createSettings(options: { onHooks: (install: boolean) => void; v
     return row;
   }
 
-  function open({ claudePath, settings }: Snapshot) {
+  function open({ claudePath, settings, providers }: Snapshot) {
     if (root.open) return;
+    launch.claude.open(settings.claudeArgs);
+    launch.codex.open(settings.codexArgs);
     const input = el("input", { id: "claude-path", value: claudePath ?? "", spellcheck: false, autocomplete: "off" });
     const problem = el("p", { className: "error", role: "alert" });
     const save = el("button", { type: "submit", className: "b p", textContent: strings.save });
@@ -131,8 +162,6 @@ export function createSettings(options: { onHooks: (install: boolean) => void; v
         save.textContent = strings.save;
       }
     });
-    const version = el("p", { className: "hint version" });
-    void getVersion().then((v) => setText(version, `MADE ${v}`));
     root.replaceChildren(
       el("h2", { textContent: strings.settings }),
       el("div", { className: "option" },
@@ -140,11 +169,17 @@ export function createSettings(options: { onHooks: (install: boolean) => void; v
         el("div", { className: "stepper languages", role: "radiogroup", ariaLabel: strings.language },
           ...([["ru", "Русский"], ["en", "English"]] as const).map(([id, name]) =>
             el("button", { type: "button", className: `b${id === language ? " p" : ""}`, role: "radio", ariaChecked: String(id === language), lang: id, textContent: name,
-              onclick: () => id !== language && chooseLanguage(id) })))),
+              // Смена языка перезагружает страницу, несохранённое пропало бы.
+              onclick: () => id !== language && !Object.values(launch).some((args) => args.holds()) && chooseLanguage(id) })))),
       numberRow({
         label: strings.handover, hint: strings.handoverHint, unit: strings.minutes, ...HANDOVER, value: settings.handoverMinutes,
-        save: (handoverMinutes) => setSettings({ ...settings, handoverMinutes }),
+        save: (handoverMinutes) => setSettings({ handoverMinutes }),
       }),
+      ...(providers.length ? [
+        el("h3", { textContent: strings.launchTitle }),
+        el("p", { className: "hint about", textContent: strings.launchHint }),
+        ...providers.map((provider) => launch[provider].root),
+      ] : []),
       el("h3", { textContent: strings.hooksTitle }),
       hooksRow(),
       el("h3", { textContent: strings.voiceTitle }),
@@ -153,11 +188,22 @@ export function createSettings(options: { onHooks: (install: boolean) => void; v
       form,
       el("h3", { textContent: strings.keys }),
       el("dl", {}, ...strings.keyMap.flatMap(([key, action]) => [el("dt", { textContent: key }), el("dd", { textContent: action })])),
-      version,
+      el("h3", { textContent: strings.updatesTitle }),
+      options.version,
+      switchRow({
+        label: strings.checkDaily, hint: strings.checkDailyHint, value: settings.checkUpdates,
+        save: (checkUpdates) => setSettings({ checkUpdates }),
+      }),
     );
     root.showModal();
     input.select();
   }
 
-  return { root, open };
+  return {
+    root,
+    open,
+    get unsaved() {
+      return Object.values(launch).some((args) => args.unsaved);
+    },
+  };
 }

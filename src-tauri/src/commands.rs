@@ -1,8 +1,8 @@
 //! Команды окна. Контракт описан в `src/api.ts`.
 //! `(async)` стоит там, где команда ждёт процесс или человека.
 
-use crate::strings::t;
-use std::{process::Command, sync::Arc};
+use crate::strings::{say, t};
+use std::{path::PathBuf, process::Command, sync::Arc};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,14 +12,17 @@ use tauri::{
     AppHandle, State,
 };
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::oneshot;
 
 use crate::{
+    attachments::{self, Found, Pasted},
     domain::{Project, Provider},
     error::{no_model, Result},
     hook_settings::Plan,
     models::{Id, Models, Overview},
     monitor::{Monitor, Snapshot},
     terminal::Terminals,
+    updates::{self, Updates},
     voice::Voice,
 };
 
@@ -69,13 +72,25 @@ pub fn start_task(
     project_path: &str,
     prompt: &str,
     provider: Provider,
+    keep: bool,
 ) -> Result<String> {
-    monitor.start_task(project_path, prompt, provider)
+    monitor.start_task(project_path, prompt, provider, keep)
 }
 
 #[tauri::command(async)]
-pub fn reply(monitor: State<Monitor>, short_id: &str, text: &str) -> Result<()> {
-    monitor.reply(short_id, text)
+pub fn take_files(pasted: State<Pasted>, paths: Vec<PathBuf>) -> Found {
+    pasted.take(paths)
+}
+
+#[tauri::command]
+pub async fn paste_files(app: AppHandle, pasted: State<'_, Pasted>) -> Result<Found> {
+    let (send, found) = oneshot::channel();
+    // AppKit читает буфер в главном потоке, а перекодировать большой снимок там нельзя: окно замрёт.
+    app.run_on_main_thread(move || {
+        let _ = send.send(attachments::read_clipboard());
+    })?;
+    let (found, pasted) = (found.await?, pasted.inner().clone());
+    spawn_blocking(move || pasted.save(found)).await?
 }
 
 #[tauri::command(async)]
@@ -99,9 +114,9 @@ pub fn answer(monitor: State<Monitor>, ask_id: &str, answers: Vec<String>) -> Re
 }
 
 /// Разбираем сами: ошибку разбора Tauri вернул бы не как `ApiError`.
-#[tauri::command]
-pub fn set_settings(monitor: State<Monitor>, settings: Value) -> Result<()> {
-    monitor.set_settings(settings)
+#[tauri::command(async)]
+pub fn set_settings(monitor: State<Monitor>, change: Value, consent: bool) -> Result<()> {
+    monitor.set_settings(&change, consent)
 }
 
 #[tauri::command(async)]
@@ -134,11 +149,13 @@ pub fn open_terminal(
     rows: u16,
     channel: Channel<InvokeResponseBody>,
 ) -> Result<u32> {
-    let program = match target {
-        Target::Session { short_id } => monitor.attach(&short_id),
-        Target::Trust { project_path } => monitor.trust(&project_path),
-    }?;
+    let (program, viewer) = match target {
+        Target::Session { short_id } => (monitor.attach(&short_id)?, Some(monitor.view(&short_id))),
+        Target::Trust { project_path } => (monitor.trust(&project_path)?, None),
+    };
     terminals.open(&program, cols, rows, move |data| {
+        // Живёт вместе с терминалом.
+        let _ = &viewer;
         let _ = channel.send(InvokeResponseBody::Raw(data));
     })
 }
@@ -228,13 +245,48 @@ pub async fn cancel_recording(voice: State<'_, Arc<Voice>>) -> Result<()> {
     .await
 }
 
+fn open(url: &str) -> Result<bool> {
+    Ok(Command::new("/usr/bin/open").arg(url).status()?.success())
+}
+
 #[tauri::command(async)]
 pub fn open_microphone_settings() -> Result<()> {
-    let opened = Command::new("/usr/bin/open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-        .status()?;
-    if !opened.success() {
+    if !open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")? {
         return Err(t("Не удалось открыть настройки. Нужен раздел «Конфиденциальность и безопасность», «Микрофон»", "Couldn't open settings. Go to Privacy & Security, then Microphone").into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_state(updates: State<Updates>) -> updates::State {
+    updates.state()
+}
+
+#[tauri::command]
+pub async fn check_updates(app: AppHandle) -> Result<updates::State> {
+    updates::check(&app).await
+}
+
+#[tauri::command]
+pub async fn download_update(app: AppHandle) -> bool {
+    updates::download(&app).await
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<()> {
+    updates::install(&app).await
+}
+
+/// Адрес свой, а не из описания версии: оно пришло из сети.
+#[tauri::command(async)]
+pub fn open_releases() -> Result<()> {
+    if !open(updates::RELEASES)? {
+        return Err(say!(
+            "Не удалось открыть {}",
+            "Couldn't open {}",
+            updates::RELEASES
+        )
+        .into());
     }
     Ok(())
 }

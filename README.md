@@ -25,7 +25,7 @@ MADE is not another agent. It is a shell over the Claude Code and Codex you alre
 - **Lets you answer right there.** A question pours out of its drop next to the capsule, with the options as buttons. No window switching.
 - **Shows the full command before you allow it.** Long commands have to be read to the end, and invisible characters are made visible.
 - **Tracks agents and subagents.** A live timeline of steps, the task list, changed files.
-- **Starts and continues work.** Pick a folder, type or dictate a task, reply when the agent is done. A real terminal is built in.
+- **Starts and continues work.** Pick a folder, type or dictate a task, then talk to the agent in the built-in terminal. Launch parameters, such as the model, live in settings.
 - **Voice input that stays on your Mac.** Press <kbd>⌃</kbd><kbd>⌥</kbd><kbd>Space</kbd> anywhere and speak. Speech is transcribed locally with TinyASR, Whisper or GigaAM.
 - **Speaks English and Russian.**
 
@@ -37,7 +37,7 @@ MADE is not another agent. It is a shell over the Claude Code and Codex you alre
 
 - MADE never approves anything on its own. Every decision is yours.
 - It never reads, stores or asks for your credentials. Login is handled by Claude Code and Codex themselves.
-- No telemetry, no server of ours. The only thing it downloads is the speech model you choose. The local hook server listens on `127.0.0.1` only and requires a secret token.
+- No telemetry, no server of ours. MADE goes online only for the speech model you choose and for its own updates: once a day it asks GitHub whether there is a new version. You can turn that check off, and nothing is installed until you press Update. The local hook server listens on `127.0.0.1` only and requires a secret token.
 - Closing or crashing MADE does not stop background sessions.
 - Codex sessions started from MADE can write inside the project folder and the system temp folder. For anything beyond that Codex has to ask, and the question comes to you.
 - To see Claude Code sessions from your own terminal, MADE adds hooks to `~/.claude/settings.json`. It shows you the diff first, keeps a backup, and removes only its own lines when you disconnect.

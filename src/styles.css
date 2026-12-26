@@ -179,11 +179,14 @@ body[data-m="cap"] #spill { visibility: visible; opacity: 1; transition: none; }
 .edge { display: block; width: 1px; height: 1px; margin-bottom: -1px; }
 .note { min-height: 0; margin-top: 10px; font-size: 13px; color: var(--t2); }
 .note:empty { display: none; }
+.after { display: flex; gap: 12px; align-items: baseline; }
+.read-on { flex: none; margin-top: 10px; font-size: 13px; font-weight: 550; color: var(--t1); }
+.read-on[hidden] { display: none; }
 .note.error { color: var(--fail); }
 /* Место под кнопку занято сразу, иначе вопрос сдвинулся бы на первой букве. */
 .own + .send:disabled { visibility: hidden; }
 .ask .bt { transition: opacity 0.2s; }
-.ask:not(.armed) .bt, .ask.locked .bt { opacity: 0.55; }
+.ask:not(.armed) .bt, .ask.locked .bt, .bypass-warning .bt:not(.armed) { opacity: 0.55; }
 .own { display: flex; flex: 0 1 240px; }
 .own input::placeholder { color: var(--t2); }
 .own input { width: 100%; padding: 9px 16px; background: rgb(255 255 255 / 0.06); border-radius: 22px; }
@@ -197,7 +200,6 @@ body[data-m="cap"] #spill { visibility: visible; opacity: 1; transition: none; }
 .field:hover .pj:not(:hover, :focus-within) :is(.n, .s) { color: var(--t3); }
 .pj .open { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 8px 0 4px; }
 .pj .drop { width: 66px; height: 66px; margin: 14px 0 24px 14px; }
-.settings .version { margin-top: 22px; }
 .drop-place { position: relative; width: 66px; height: 66px; margin: 14px 0 24px 14px; border: 1.5px dashed var(--t3); border-radius: 50%; transition: border-color 0.2s, color 0.2s; color: var(--t2); }
 .drop-place::before, .drop-place::after { content: ""; position: absolute; top: 50%; left: 50%; width: 18px; height: 1.5px; margin: -0.75px 0 0 -9px; border-radius: 1px; background: currentColor; }
 .drop-place::after { rotate: 90deg; }
@@ -212,7 +214,8 @@ body[data-m="cap"] #spill { visibility: visible; opacity: 1; transition: none; }
 .field.many { gap: 0 18px; }
 .many .pj .drop-place { width: 44px; height: 44px; margin: 4px 0 10px 10px; }
 .many .pj .drop { width: 44px; height: 44px; margin: 4px 0 10px 10px; }
-.pj .n { max-width: 100%; font-size: 17px; font-weight: 620; letter-spacing: -0.012em; }
+.named { display: flex; gap: 9px; align-items: center; max-width: 100%; }
+.pj .n { min-width: 0; max-width: 100%; font-size: 17px; font-weight: 620; letter-spacing: -0.012em; }
 .pj .s { display: -webkit-box; width: 100%; min-height: 40px; overflow: hidden; color: var(--t2); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .pj .m { margin-top: 5px; font-size: 13px; color: var(--t3); }
 .pj.hot .m { color: var(--hot); }
@@ -230,31 +233,43 @@ body[data-m="cap"] #spill { visibility: visible; opacity: 1; transition: none; }
 .rest .open:hover { color: var(--t1); }
 .rest .drop { width: 13px; height: 13px; }
 
+/* Новая версия: строка над вводом, пока она есть. */
+.update { flex: none; padding: 10px 40px 4px; color: var(--t2); }
+.update-line { display: flex; gap: 8px 16px; align-items: center; }
+.update-line .error, .update-line [role="status"] { min-width: 0; overflow-wrap: anywhere; }
+.update-line .b { flex: none; padding: 6px 15px; color: var(--t1); }
+.update-line .lk { flex: none; }
+.update-line .bt { display: flex; flex: none; flex-wrap: nowrap; gap: 14px; margin-left: auto; }
+.update .notes { max-height: 120px; margin-top: 8px; overflow: auto; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+
 /* Строка ввода */
 .entry { position: relative; z-index: 1; display: flex; flex: none; flex-wrap: wrap; gap: 0 16px; align-items: center; padding: 12px 40px 22px; }
 /* Светлее окна только само поле: так видно, где пишут, а где уже написанное и адресат. */
-.well { display: flex; flex: 1; gap: 12px; align-items: center; min-width: 0; padding: 10px 16px; background: rgb(255 255 255 / 0.08); border-radius: 22px; box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.14); transition: background 0.15s; }
+.well { display: flex; flex: 1; gap: 12px; align-items: center; min-width: 0; padding: 10px 16px; background: rgb(255 255 255 / 0.08); border-radius: 22px; box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.14); transition: background 0.15s, box-shadow 0.15s; }
 .well:focus-within { background: rgb(255 255 255 / 0.12); }
-.entry .lead { display: flex; gap: 6px; max-width: 240px; }
-.entry .to { font-weight: 400; color: var(--t2); }
-.entry .lead, .picker-button { font-size: 15px; font-weight: 600; line-height: 24px; }
+.picker-button { font-size: 15px; font-weight: 600; line-height: 24px; }
 /* Слева запас: иначе край поля срезает курсор. */
 .entry textarea { flex: 1; padding-left: 3px; margin-left: -3px; border-radius: 0; min-width: 0; max-height: 200px; font-size: 15px; line-height: 24px; resize: none; }
 .entry kbd { font: inherit; font-size: 12px; color: var(--t3); }
 .entry .submit { display: none; font-weight: 550; }
 .entry.filled kbd { display: none; }
 .entry.filled .submit { display: block; }
-.entry.blocked .submit { display: none; }
 .entry.busy textarea { color: var(--t2); }
 .entry-status { flex: 0 0 100%; padding-bottom: 12px; color: var(--t2); user-select: text; -webkit-user-select: text; }
-/* Отправленное: чьи это слова, потом что с ними стало. */
-.entry-status:has(.said) { display: flex; gap: 8px; }
-.entry-status b { flex: none; font-weight: 600; color: var(--t1); }
-.entry-status .said { color: var(--t1); }
-.entry-status .said + span { flex: none; }
 .entry-status.error { color: var(--fail); }
 .entry-status:has(span:empty) { display: none; }
 .entry-status .lk { color: var(--t1); font-weight: 550; margin-left: 6px; }
+.chips { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 8px; max-height: 100px; padding-bottom: 12px; overflow: auto; scrollbar-width: none; }
+.chip { display: flex; gap: 2px; align-items: center; min-width: 0; max-width: 240px; height: 28px; padding: 0 12px; font-size: 13px; color: var(--t2); background: rgb(255 255 255 / 0.08); border-radius: 14px; }
+.chip:has(button) { padding-right: 2px; }
+.chip button { flex: none; width: 24px; height: 24px; border-radius: 50%; transition: color 0.15s, background 0.15s; }
+.chip button:is(:hover, :focus-visible) { color: var(--t1); background: rgb(255 255 255 / 0.14); }
+.chip button:focus-visible { outline-offset: -2px; border-radius: 50%; }
+.chip svg { display: block; width: 10px; height: 10px; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+/* Файлы над окном: бросить можно где угодно, а окажутся они здесь. */
+.entry.dropping .well { background: rgb(10 186 181 / 0.16); box-shadow: 0 0 0 1.5px #0abab5; }
+.term.dropping { background: rgb(10 186 181 / 0.16); }
+.term:is(.dropping, .dictating) { box-shadow: inset 0 0 0 1.5px #0abab5; }
 .mic { position: relative; flex: none; width: 34px; height: 34px; margin: -5px -9px -5px 0; color: var(--t2); transition: color 0.15s; }
 .mic:hover, .mic.on { color: var(--t1); }
 .mic svg { position: absolute; inset: 7px; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
@@ -280,6 +295,10 @@ progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .agent { flex: none; }
 .agent .picker-button { font-weight: 400; color: var(--t2); transition: color 0.15s; }
 .agent .picker-button:is(:hover, [aria-expanded="true"]) { color: var(--t1); }
+.keep { flex: none; font-size: 15px; line-height: 24px; color: var(--t2); white-space: nowrap; transition: color 0.15s; }
+.keep:is(:hover, [aria-checked="true"]) { color: var(--t1); }
+.keep::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.keep[aria-checked="true"]::before { background: #0abab5; box-shadow: none; }
 .agent .picker-menu { width: max-content; min-width: 150px; }
 .picker-button { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-menu, dialog { color: var(--t1); background: rgb(38 40 45 / 0.98); box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.25), 0 18px 60px rgb(0 0 0 / 0.5); }
@@ -293,18 +312,20 @@ progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .picker-item .path { overflow: hidden; color: var(--t2); text-overflow: ellipsis; white-space: nowrap; }
 .picker-add { width: 100%; }
 
-/* Проект */
-.session { display: grid; grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr) 236px; column-gap: 40px; height: 100%; padding: 26px 40px 0; }
+/* Проект. Сверху вниз: шапка, сессии проекта, сообщение о голосе и файлах, сам экран, кнопка. */
+.session { display: grid; grid-template: auto auto auto minmax(0, 1fr) auto / minmax(0, 1fr) 236px; column-gap: 40px; height: 100%; padding: 26px 40px 0; }
 .ph { display: flex; grid-column: 1 / -1; gap: 20px; align-items: center; margin-bottom: 18px; }
 .ph > .drop { width: 58px; height: 58px; margin: 8px 14px 8px 8px; }
 .names { flex: 1; min-width: 0; }
 .names > div { display: flex; gap: 11px; align-items: baseline; }
 .names h1 { font-size: 26px; font-weight: 640; line-height: 1.2; letter-spacing: -0.02em; }
 .names p { color: var(--t2); }
-.state { flex: none; color: var(--t2); }
+/* Когда тесно, имя проекта важнее состояния. */
+.state { flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--t2); text-overflow: ellipsis; white-space: nowrap; }
 .by { flex: none; color: var(--t3); }
 .by:empty { display: none; }
 .m .by { margin-left: 8px; }
+.bypass { flex: none; padding: 1px 9px; font-size: 12px; font-weight: 550; line-height: 17px; color: var(--t1); white-space: nowrap; border-radius: 10px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.6); }
 [data-tone="hot"] .state { color: var(--hot); }
 [data-tone="bad"] .state { color: var(--fail); }
 .tools { display: flex; flex: none; gap: 20px; align-items: center; }
@@ -315,7 +336,7 @@ progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .stop { display: flex; gap: 10px; align-items: center; }
 .stop .b { padding: 6px 15px; }
 .stop .error { max-width: 420px; font-size: 13px; overflow-wrap: anywhere; }
-.stopping .oth, .stopping .ph .lk:not(.stop .lk) { display: none; }
+.voiced :is(.oth, .by), .stopping .oth, .stopping .ph .lk:not(.stop .lk) { display: none; }
 .row { min-height: 21px; display: flex; grid-column: 1 / -1; gap: 24px; align-items: center; margin-bottom: 18px; }
 .row.empty { visibility: hidden; }
 .row.solo { margin: -20px 0 12px; }
@@ -326,7 +347,8 @@ progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .sessions .drop { width: 13px; height: 13px; }
 .next { flex: none; margin-left: auto; color: var(--hot); }
 .next:hover { color: #ffb78f; }
-.body { grid-column: 1; min-width: 0; padding-bottom: 20px; overflow: auto; scrollbar-width: none; }
+.session > .voice-note { grid-row: 3; grid-column: 1 / -1; }
+.body { grid-row: 4; grid-column: 1; min-width: 0; padding-bottom: 20px; overflow: auto; scrollbar-width: none; }
 .wide .body { grid-column: 1 / -1; }
 .wide .side { display: none; }
 .body > :not(:last-child):not(:empty) { margin-bottom: 22px; }
@@ -337,7 +359,7 @@ progress::-webkit-progress-value { background: #0abab5; border-radius: 3px; }
 .body .question + .edge + .bt { margin-top: 18px; }
 .notice > * + * { margin-top: 12px; }
 .notice > * { max-width: 620px; user-select: text; -webkit-user-select: text; }
-.notice:empty, .on-terminal .steps { display: none; }
+.notice:empty { display: none; }
 .summary { font-size: 16px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 code { padding: 2px 7px; font: 0.92em ui-monospace, Menlo, monospace; color: var(--t1); background: rgb(255 255 255 / 0.12); border-radius: 7px; }
 
@@ -357,7 +379,7 @@ code { padding: 2px 7px; font: 0.92em ui-monospace, Menlo, monospace; color: var
 .cursor { top: 0; bottom: 22px; width: 1px; background: rgb(255 255 255 / 0.35); }
 .pointing .cursor { opacity: 1; }
 
-.side { grid-column: 2; overflow: auto; scrollbar-width: none; padding-bottom: 20px; }
+.side { grid-row: 4; grid-column: 2; overflow: auto; scrollbar-width: none; padding-bottom: 20px; }
 .side h2 { margin-bottom: 9px; font-weight: 600; }
 .side h2 span { margin-left: 6px; font-weight: 400; color: var(--t3); }
 .side div:not(:empty) + div { margin-top: 22px; }
@@ -368,21 +390,29 @@ code { padding: 2px 7px; font: 0.92em ui-monospace, Menlo, monospace; color: var
 .fl { padding: 2.5px 0; overflow: hidden; font-size: 12px; color: var(--t2); text-align: left; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
 
 .term { display: flex; flex-direction: column; min-height: 220px; padding: 16px 18px; background: rgb(0 0 0 / 0.46); border-radius: 18px; }
-.on-terminal .body { display: flex; flex-direction: column; }
-.on-terminal .term { flex: 1 0 220px; }
+/* Терминал шире остального: по бокам тот же зазор до края окна, что и снизу. */
+.on-terminal .body { display: flex; flex-direction: column; margin: 0 -20px; padding-inline: 20px; }
+/* Под высокой карточкой терминал остаётся на виду вместе со строкой ввода. */
+.on-terminal .term { flex: 1 0 180px; min-height: 0; margin-inline: -20px; }
+.on-terminal .notice { flex: none; }
+/* Запас по краям, чтобы прокрутка не срезала рамку фокуса. */
+.on-terminal .ask-slot:not(:empty) { flex: 0 1 auto; min-height: 90px; padding: 6px; margin: -6px -6px 16px; overflow: auto; }
+.on-terminal .cmd-area { max-height: 130px; }
 .screen { flex: 1; min-height: 0; overflow: hidden; }
 .term .xterm-viewport, .term .xterm-scrollable-element { background: none !important; }
 .term.offer { justify-content: center; }
 .term.offer .screen { display: none; }
+.term.offer .b { display: block; margin: 14px 0 0; }
 .terminal-note { color: var(--t2); user-select: text; -webkit-user-select: text; }
 .terminal-note.error { color: var(--fail); }
 .terminal-note:empty { display: none; }
 .terminal-note .b { margin-left: 10px; color: var(--t1); }
-.session > .entry { grid-row: 4; grid-column: 1 / -1; margin: 0 -40px; }
-.session > .spare { grid-row: 5; }
+.session > .entry { grid-row: 5; grid-column: 1 / -1; margin: 0 -40px; }
 
 /* То, что нельзя потерять: держится поверх экрана, пока человек не уберёт. */
 .losses { position: absolute; z-index: 2; right: 40px; bottom: 76px; left: 40px; display: grid; gap: 8px; }
+/* Внизу экрана проекта строка ввода агента. */
+body[data-m="project"] .losses { top: 14px; bottom: auto; }
 body[data-m="cap"] .losses { visibility: hidden; }
 .loss { display: flex; gap: 20px; align-items: center; justify-content: space-between; max-height: 220px; padding: 14px 16px 14px 20px; background: rgb(44 46 52 / 0.98); border-radius: 20px; box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.28), 0 14px 44px rgb(0 0 0 / 0.45); }
 .loss > div { min-width: 0; max-height: 190px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
@@ -437,12 +467,25 @@ dialog .error:not(:empty) { margin-top: 8px; }
 .voice-choice:focus-visible { outline: 0; border-radius: 26px; }
 .about { margin: 0 0 18px; color: var(--t2); }
 dialog form { margin-top: 24px; }
+.launch-args { margin-top: 14px; }
+.args-line { display: flex; gap: 10px; align-items: center; }
+.args-line .b { flex: none; }
+.launch-args > p:empty { display: none; }
+.bypass-warning { padding: 14px 16px; margin-top: 10px; background: rgb(255 255 255 / 0.07); border-radius: 18px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.4); }
+.bypass-warning .bt { margin-top: 12px; }
 .stepper { display: flex; flex: none; gap: 8px; align-items: center; color: var(--t2); }
 .stepper .b { width: 34px; padding: 7px 0; text-align: center; }
 .stepper .b[aria-disabled="true"] { opacity: 0.4; }
 .stepper.languages .b { width: auto; padding: 7px 14px; }
 .option:has(.languages) { margin-bottom: 14px; }
 .stepper input { width: 48px; padding: 7px 0; font: inherit; color: var(--t1); text-align: center; font-variant-numeric: tabular-nums; }
+.switch { position: relative; flex: none; width: 42px; height: 25px; background: rgb(255 255 255 / 0.18); border-radius: 13px; transition: background 0.15s; }
+.switch::before { position: absolute; top: 3px; left: 3px; width: 19px; height: 19px; content: ""; background: #fff; border-radius: 50%; transition: translate 0.15s; }
+.switch[aria-checked="true"] { background: #0a8f8b; }
+.switch[aria-checked="true"]::before { translate: 17px 0; }
+.switch:focus-visible { outline-offset: 3px; border-radius: 13px; }
+.version { margin-bottom: 14px; }
+.version .b { flex: none; }
 .hooks-row { display: flex; gap: 14px; align-items: center; justify-content: space-between; }
 .hooks-row .hint { margin: 0; }
 .hooks { width: min(720px, calc(100vw - 80px)); }
@@ -461,6 +504,8 @@ dt { color: var(--t2); }
   .q { font-size: 25px; }
   .session { grid-template-columns: minmax(0, 1fr); }
   .side, .oth { display: none; }
+  /* Рядом с ходом записи кнопкам шапки места нет. */
+  .voiced:not(.stopping) .tools > :not(.voice, .mic), .voiced.stopping .voice { display: none; }
   /* Иначе при записи голоса строка ввода разваливается на три. */
   .leads:has(.agent:not([hidden])) .picker { max-width: 100px; }
   .names > div { flex-wrap: wrap; gap: 0 11px; }

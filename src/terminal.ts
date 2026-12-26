@@ -3,8 +3,8 @@ import { Terminal as Xterm } from "@xterm/xterm";
 import type { ITheme } from "@xterm/xterm";
 import { openTerminal } from "./api.ts";
 import type { Terminal, TerminalTarget } from "./api.ts";
-import { el, errorText } from "./dom.ts";
-import { SETTLE_MS, untilSettled } from "./guard.ts";
+import { el, errorText, isEnter, isOnlyFiles } from "./dom.ts";
+import { createGuard, SETTLE_MS, untilSettled } from "./guard.ts";
 import { strings } from "./strings.ts";
 
 // Фон прозрачный: под терминалом тёмная подложка из styles.css.
@@ -27,6 +27,13 @@ export interface TerminalPane {
   open(): void;
   /** Вместо терминала показывает, почему он не открыт, и кнопку. */
   offer(reason: string): void;
+  /** Терминал открывали, пусть он с тех пор и закрылся. */
+  readonly opened: boolean;
+  readonly running: boolean;
+  /** Ждёт, пока терминал начнёт принимать нажатия или закроется. */
+  settled(): Promise<void>;
+  /** Кладёт текст в строку ввода программы и не отправляет его. `false`: терминал не принимает нажатий или закрылся раньше, чем текст дошёл. */
+  insert(text: string): Promise<boolean>;
   /** Терминал снова на виду: нажатия, начатые раньше, до него не доходят. */
   reveal(): void;
   /** Если терминал не открыт, фокус получает кнопка, которая его откроет. */
@@ -34,7 +41,10 @@ export interface TerminalPane {
   dispose(): void;
 }
 
-export function createTerminal(target: TerminalTarget, onClosed?: () => void): TerminalPane {
+export function createTerminal(target: TerminalTarget, options: {
+  /** Вставляют файлы или картинку без текста: программе их не передать, только их пути. */
+  onFiles?: () => void;
+} = {}): TerminalPane {
   const screen = el("div", { className: "screen", role: "group", ariaLabel: strings.terminalLabel });
   const note = el("p", { className: "terminal-note", role: "status" });
   const root = el("div", { className: "term" }, screen, note);
@@ -50,6 +60,15 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
   let armed = false;
   let arm = () => {};
   let disarm = () => {};
+  let waiting: (() => void)[] = [];
+  const wake = () => waiting.splice(0).forEach((run) => run());
+  /** Ждут, пока записанное дойдёт до программы. */
+  let receipts: ((sent: boolean) => void)[] = [];
+  const sign = (list: typeof receipts, sent: boolean) => list.forEach((run) => run(sent));
+  let guard: ReturnType<typeof createGuard> | null = null;
+  /** `Infinity`, пока вставка идёт. */
+  let insertedAt = -Infinity;
+  let enterAt = -Infinity;
   for (const type of USER_INPUT) {
     screen.addEventListener(type, (e) => {
       if (armed) return;
@@ -57,6 +76,20 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
       e.stopPropagation();
     }, true);
   }
+  // Enter, нажатый до появления вставленного текста, не должен его отправить, в том числе если его удерживают.
+  screen.addEventListener("keydown", (e) => {
+    if (!isEnter(e)) return;
+    if (!e.repeat) enterAt = performance.now();
+    if (enterAt >= insertedAt + SETTLE_MS) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  screen.addEventListener("paste", (e) => {
+    if (!armed || !options.onFiles || !isOnlyFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    options.onFiles();
+  }, true);
 
   function say(text: string, tone: "plain" | "error" = "plain") {
     note.textContent = text;
@@ -67,6 +100,9 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
     say(text, tone);
     const button = el("button", { type: "button", className: "b", textContent: label, onclick: () => open(true) });
     note.append(" ", button);
+    // Кнопка получает фокус сама: Enter, который ещё относился к прошлому экрану, её не нажмёт.
+    guard?.dispose();
+    guard = createGuard(button);
     return button;
   }
 
@@ -74,6 +110,8 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
     generation++;
     remote = null;
     running = false;
+    wake();
+    sign(receipts.splice(0), false);
     const again = sayWithButton(text, strings.terminalReopen, tone);
     // Мёртвый терминал не должен дальше забирать клавиши, в том числе Esc.
     if (screen.contains(document.activeElement)) again.focus();
@@ -93,6 +131,8 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
     armed = false;
     focus ||= note.contains(document.activeElement);
     root.classList.remove("offer");
+    guard?.dispose();
+    guard = null;
     xterm?.dispose();
     const term = (xterm = new Xterm({
       fontFamily: "ui-monospace, Menlo, monospace",
@@ -116,14 +156,18 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
     const flush = async () => {
       if (writing) return;
       writing = true;
+      let waiters: typeof receipts = [];
       try {
         while (current() && remote && pending) {
           const data = pending;
           pending = "";
+          waiters = receipts.splice(0);
           await remote.write(data);
+          sign(waiters.splice(0), current());
         }
       } catch (error) {
         if (current()) lost(error);
+        sign(waiters, false);
       } finally {
         writing = false;
       }
@@ -151,6 +195,7 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
       if (rest > 0) return void setTimeout(arm, rest);
       armed = true;
       say("");
+      wake();
     };
     disarm = () => {
       armed = false;
@@ -176,7 +221,6 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
       () => {
         if (!current()) return;
         ended(strings.terminalClosed);
-        onClosed?.();
       },
     ).then(
       (opened) => {
@@ -191,10 +235,27 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
 
   return {
     root,
+    get opened() {
+      return generation > 0;
+    },
+    get running() {
+      return running;
+    },
+    settled: () => (armed || !running ? Promise.resolve() : new Promise((done) => waiting.push(done))),
+    async insert(text) {
+      if (!armed || !running) return false;
+      insertedAt = Infinity;
+      const sent = new Promise<boolean>((done) => receipts.push(done));
+      // Программа видит, что это вставка, а не нажатия. Управляющий символ мог бы закончить её раньше.
+      xterm!.paste(text.replace(/\p{Cc}/gu, " "));
+      const done = await sent;
+      insertedAt = performance.now();
+      return done;
+    },
     open: () => open(),
     offer(reason) {
       root.classList.add("offer");
-      sayWithButton(reason, strings.openTerminal);
+      sayWithButton(reason, strings.resume);
     },
     reveal() {
       if (running) disarm();
@@ -202,6 +263,10 @@ export function createTerminal(target: TerminalTarget, onClosed?: () => void): T
     focus: () => (running ? xterm?.focus() : note.querySelector("button")?.focus()),
     dispose() {
       generation++;
+      running = false;
+      wake();
+      sign(receipts.splice(0), false);
+      guard?.dispose();
       resize.disconnect();
       remote?.close().catch(() => {});
       xterm?.dispose();

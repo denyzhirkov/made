@@ -6,7 +6,7 @@ import { strings } from "./strings.ts";
 import { setHint } from "./tip.ts";
 
 /** Каким агентом запускать задачу. Выбор свой у каждого проекта и держится до отправки. */
-export function createAgentPicker(onChosen: () => void) {
+export function createAgentPicker(onChosen: () => void, onChange: () => void) {
   const picked = new Map<string, Provider>();
   let project: Project | null = null;
   let providers: Provider[] = [];
@@ -24,6 +24,7 @@ export function createAgentPicker(onChosen: () => void) {
           onclick() {
             if (project) picked.set(project.path, provider);
             render();
+            onChange();
             menu.close();
             onChosen();
           },

@@ -153,6 +153,19 @@ impl Tracker {
         &self.memory
     }
 
+    /// Когда процесс законченной сессии выходит, CLI снова называет её ждущей.
+    pub fn keep_finished(&self, sessions: &mut [Session]) {
+        for s in sessions {
+            let finished = self
+                .memory
+                .get(&s.id)
+                .is_some_and(|m| m.phase == Phase::Done);
+            if finished && !s.alive && s.phase == Phase::Waiting(WaitReason::Unspecified) {
+                s.phase = Phase::Done;
+            }
+        }
+    }
+
     /// Принимает список, опрос которого начался в `polled_at`. Возвращает сессии,
     /// сменившие состояние, и новые запросы. Одно ожидание — одно изменение.
     pub fn update(
@@ -317,15 +330,26 @@ pub struct Project {
     pub saved: bool,
     /// Чем запускали здесь задачу в последний раз.
     pub provider: Provider,
+    /// Просили ли в последний раз не гасить сессию после завершения.
+    pub keep: bool,
+}
+
+/// С чем в последний раз запускали задачу в папке.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Launch {
+    pub provider: Provider,
+    pub keep: bool,
 }
 
 impl Project {
-    pub fn new(path: &str, saved: bool, launched: &HashMap<String, Provider>) -> Self {
+    pub fn new(path: &str, saved: bool, launched: &HashMap<String, Launch>) -> Self {
+        let last = launched.get(path);
         Self {
             path: path.into(),
             name: project_name(path).into(),
             saved,
-            provider: launched.get(path).copied().unwrap_or(Provider::Claude),
+            provider: last.map_or(Provider::Claude, |l| l.provider),
+            keep: last.is_some_and(|l| l.keep),
         }
     }
 }
@@ -344,7 +368,7 @@ pub fn project_name(path: &str) -> &str {
 pub fn projects(
     saved: &[String],
     sessions: &[Session],
-    launched: &HashMap<String, Provider>,
+    launched: &HashMap<String, Launch>,
 ) -> Vec<Project> {
     let mut all: Vec<_> = saved
         .iter()
@@ -419,6 +443,27 @@ mod tests {
         t.update(&[s("a", Phase::Working)], &Asks::default(), 40, 40);
         t.update(std::slice::from_ref(&done), &Asks::default(), 50, 50);
         assert_eq!(group_of(&t, &done), Group::Review);
+    }
+
+    #[test]
+    fn finished_session_stays_finished_without_its_process() {
+        let mut t = Tracker::new(Some(HashMap::new()));
+        t.update(&[s("a", Phase::Working)], &Asks::default(), 10, 10);
+        t.update(&[s("a", Phase::Done)], &Asks::default(), 20, 20);
+        let waiting = Phase::Waiting(WaitReason::Unspecified);
+        let exited = |id| Session {
+            alive: false,
+            ..s(id, waiting)
+        };
+        let mut all = [exited("a"), exited("b")];
+        t.keep_finished(&mut all);
+        assert_eq!(all.each_ref().map(|s| s.phase), [Phase::Done, waiting]);
+        assert!(t.update(&all[..1], &Asks::default(), 30, 30).is_empty());
+        assert_eq!(group_of(&t, &all[0]), Group::Review);
+        // Живая сессия спросила по-настоящему.
+        let mut asked = [s("a", waiting)];
+        t.keep_finished(&mut asked);
+        assert_eq!(asked[0].phase, waiting);
     }
 
     #[test]

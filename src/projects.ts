@@ -56,7 +56,8 @@ export function groupProjects({ cards, activity }: Pick<Snapshot, "cards" | "act
       name,
       cards: sorted,
       lead,
-      tone: toneOf(lead),
+      // Готовое ждёт взгляда, но, пока в проекте кто-то работает, капля живая.
+      tone: toneOf(lead) === "ok" && list.some((c) => toneOf(c) === "work") ? "work" : toneOf(lead),
       live: list.reduce((sum, card) => sum + liveAgents(card, activity[card.id]), 0),
     };
   }).sort((a, b) => byUrgency(a.lead, b.lead));

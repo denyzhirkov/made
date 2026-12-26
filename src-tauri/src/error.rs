@@ -5,11 +5,11 @@ use serde::Serialize;
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     Untrusted,
-    /// Сессию остановили до первого ответа: продолжать нечего.
-    NoTranscript,
     NoMicrophone,
     /// Ни одной модели распознавания ещё нет.
     NoModel,
+    /// Параметры отключают запросы разрешений, а человек ещё не согласился.
+    Bypass,
     Other,
 }
 
@@ -28,6 +28,17 @@ impl<T: ToString> From<T> for Error {
             code: Code::Other,
             message: message.to_string(),
         }
+    }
+}
+
+pub fn bypass() -> Error {
+    Error {
+        code: Code::Bypass,
+        message: t(
+            "С этими параметрами Claude Code не спрашивает разрешений",
+            "With these parameters Claude Code doesn't ask for permissions",
+        )
+        .into(),
     }
 }
 

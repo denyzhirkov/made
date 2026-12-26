@@ -32,7 +32,7 @@ const pages = {
     safe: [
       ["MADE never approves anything", "Every decision is your click. A long command has to be read to the end before the buttons work."],
       ["No access to your credentials", "Login is handled by Claude Code and Codex themselves. MADE never reads or stores tokens."],
-      ["No telemetry", "The only download is the speech model you choose. The hook server listens on 127.0.0.1 and needs a secret token."],
+      ["No telemetry", "MADE goes online only for the speech model you choose and to ask GitHub about updates, which you can turn off. The hook server listens on 127.0.0.1 and needs a secret token."],
       ["Settings change only with your consent", "You see the diff of settings.json first, a backup is kept, and disconnecting removes only MADE's lines."],
     ],
     installTitle: "Install MADE",
@@ -76,7 +76,7 @@ const pages = {
     safe: [
       ["Ничего не одобряет за тебя", "Каждое разрешение это твой щелчок. Длинную команду нужно дочитать до конца, только тогда кнопки заработают."],
       ["Не видит данных для входа", "Входом занимаются сами Claude Code и Codex. MADE не читает и не хранит токены."],
-      ["Без телеметрии", "Скачивается только выбранная модель речи. Сервер хуков слушает 127.0.0.1 и требует секретный ключ."],
+      ["Без телеметрии", "В сеть MADE выходит только за выбранной моделью речи и чтобы узнать у GitHub об обновлении, это можно выключить. Сервер хуков слушает 127.0.0.1 и требует секретный ключ."],
       ["Настройки меняет только с согласия", "Сначала показывает изменения в settings.json, делает копию, а при отключении убирает только свои строки."],
     ],
     installTitle: "Установка",

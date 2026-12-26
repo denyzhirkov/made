@@ -1,12 +1,17 @@
 //! SQLite: память о сессиях и настройки.
 
-use std::{collections::HashMap, fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+};
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use crate::{
     activity::Activity,
-    domain::{Memory, Provider},
+    domain::{Launch, Memory},
     hub::Config,
     models::Choice,
     settings::Settings,
@@ -35,8 +40,18 @@ impl Store {
              CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, memory TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS projects (path TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS launches (path TEXT PRIMARY KEY, provider TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, activity TEXT NOT NULL);",
         )?;
+        // В прежних базах этого столбца нет.
+        let has_keep: bool = db.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('launches') WHERE name = 'keep'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_keep {
+            db.execute_batch("ALTER TABLE launches ADD COLUMN keep INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Self(db))
     }
 
@@ -188,28 +203,45 @@ impl Store {
             .map(drop)
     }
 
-    /// Чем в последний раз запускали задачу, по папкам.
-    pub fn launches(&self) -> Result<HashMap<String, Provider>> {
-        let mut stmt = self.0.prepare("SELECT path, provider FROM launches")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+    /// С чем в последний раз запускали задачу, по папкам.
+    pub fn launches(&self) -> Result<HashMap<String, Launch>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT path, provider, keep FROM launches")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?)))?;
         let mut all = HashMap::new();
         for row in rows {
-            let (path, json) = row?;
+            let (path, json, keep) = row?;
             if let Ok(provider) = serde_json::from_str(&json) {
-                all.insert(path, provider);
+                all.insert(path, Launch { provider, keep });
             }
         }
         Ok(all)
     }
 
-    pub fn save_launch(&self, path: &str, provider: Provider) -> Result<()> {
-        let json = serde_json::to_string(&provider).expect("Provider сериализуется всегда");
+    pub fn save_launch(&self, path: &str, launch: Launch) -> Result<()> {
+        let json = serde_json::to_string(&launch.provider).expect("Provider сериализуется всегда");
         self.0
             .execute(
-                "INSERT OR REPLACE INTO launches VALUES (?1, ?2)",
-                [path, &json],
+                "INSERT OR REPLACE INTO launches (path, provider, keep) VALUES (?1, ?2, ?3)",
+                params![path, json, launch.keep],
             )
             .map(drop)
+    }
+
+    /// Короткие идентификаторы сессий, которые просили не гасить.
+    pub fn kept(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.0.prepare("SELECT id FROM kept")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    pub fn save_kept(&self, id: &str, keep: bool) -> Result<()> {
+        let sql = match keep {
+            true => "INSERT OR IGNORE INTO kept VALUES (?1)",
+            false => "DELETE FROM kept WHERE id = ?1",
+        };
+        self.0.execute(sql, [id]).map(drop)
     }
 
     fn get(&self, key: &str) -> Result<Option<String>> {
@@ -224,7 +256,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Phase, WaitReason};
+    use crate::domain::{Phase, Provider, WaitReason};
 
     #[test]
     fn memory_survives_a_round_trip() {
@@ -250,6 +282,32 @@ mod tests {
         assert_eq!(store.projects().unwrap(), ["/a"]);
         store.remove_project("/a").unwrap();
         assert!(store.projects().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_old_base_learns_to_keep_sessions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE launches (path TEXT PRIMARY KEY, provider TEXT NOT NULL);
+               INSERT INTO launches VALUES ('/old', '"codex"');"#,
+        )
+        .unwrap();
+        let store = Store::init(Store::init(db).unwrap().0).unwrap();
+        let launch = |provider, keep| Launch { provider, keep };
+        store
+            .save_launch("/new", launch(Provider::Claude, true))
+            .unwrap();
+        assert_eq!(
+            store.launches().unwrap(),
+            HashMap::from([
+                ("/old".into(), launch(Provider::Codex, false)),
+                ("/new".into(), launch(Provider::Claude, true)),
+            ])
+        );
+        store.save_kept("a", true).unwrap();
+        store.save_kept("b", true).unwrap();
+        store.save_kept("a", false).unwrap();
+        assert_eq!(store.kept().unwrap(), HashSet::from(["b".to_string()]));
     }
 
     #[test]
@@ -307,6 +365,9 @@ mod tests {
         assert_eq!(store.settings().unwrap(), Settings::default());
         let own = Settings {
             handover_minutes: 10,
+            check_updates: false,
+            claude_args: "--model opus".into(),
+            ..Settings::default()
         };
         store.save_settings(&own).unwrap();
         assert_eq!(store.settings().unwrap(), own);

@@ -21,6 +21,15 @@ test("сессии одного проекта собираются в одну 
   assert.equal(p!.tone, "hot");
 });
 
+test("капля живая, пока в проекте работает хоть одна сессия", () => {
+  const tone = (...groups: Card["group"][]) => groupProjects({ cards: groups.map((g, i) => card(`${i}`, "/x/one", g)), activity: {} })[0]!.tone;
+  assert.equal(tone("review", "working"), "work");
+  assert.equal(tone("waiting", "working"), "hot");
+  assert.equal(tone("review", "calm"), "ok");
+  const failed = card("f", "/x/one", "review", { phase: { kind: "failed" } });
+  assert.equal(groupProjects({ cards: [failed, card("w", "/x/one", "working")], activity: {} })[0]!.tone, "bad");
+});
+
 test("герой — тот, кто ждёт дольше, и новый запрос его не сдвигает", () => {
   const cards = [card("new", "/x/new", "waiting", { since: 900 }), card("old", "/x/old", "waiting", { since: 100 }),
     card("unknown", "/x/unknown", "waiting", { since: null })];

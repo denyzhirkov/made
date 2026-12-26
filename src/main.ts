@@ -1,12 +1,13 @@
-import { getSnapshot, markReviewed, onSnapshot, onVoiceKey, setLanguage } from "./api.ts";
-import type { Project, Snapshot } from "./api.ts";
-import { forgetAsks } from "./ask.ts";
+import { getSnapshot, markReviewed, onSnapshot, onVoiceKey, pasteFiles, setLanguage, takeFiles } from "./api.ts";
+import type { Found, Project, Snapshot } from "./api.ts";
+import { forgetAsks, unsentAsk } from "./ask.ts";
 import { createCapsule } from "./capsule.ts";
 import { createCompose } from "./compose.ts";
 import { createDictation } from "./dictation.ts";
 import { cycleFocus, el, errorText } from "./dom.ts";
 import { createDrops } from "./drops.ts";
 import { disturb } from "./guard.ts";
+import { createFileDrop } from "./file-drop.ts";
 import { createHome } from "./home.ts";
 import { createHooks } from "./hooks.ts";
 import { createLosses } from "./losses.ts";
@@ -20,6 +21,8 @@ import type { Direction } from "./state.ts";
 import { language, reopening, strings } from "./strings.ts";
 import { createTips, hideTip } from "./tip.ts";
 import { createTrust } from "./trust.ts";
+import { escapePath, isTypable } from "./typed.ts";
+import { createUpdates } from "./updates.ts";
 import { createVoiceModels } from "./voice-models.ts";
 
 if ((import.meta.env.DEV || import.meta.env.MODE === "demo") && !("__TAURI_INTERNALS__" in window)) {
@@ -38,19 +41,54 @@ const voiceModels = createVoiceModels({
     ? { text, tone: "error", action: { label: strings.chooseModel, run: voiceModels.open } }
     : { text }),
 });
+function here() {
+  const project = view?.root.querySelector("h1")?.textContent ?? "";
+  return view
+    ? { key: view.cardId ?? "", name: project, asker: project, entry: null, inlet: view.inlet, root: view.root, tools: view.tools }
+    : { key: "home", name: strings.newTask, asker: home.asker, entry: compose.entry, inlet: null, root: compose.root, tools: null };
+}
+/** Столько вставок ещё не дошло до терминала. */
+let typing = 0;
+/** Кладёт в терминал сессии `key`, но не отправляет. Что не вставилось, остаётся на экране. */
+async function type(key: string, text: string, lost: (why: string) => string) {
+  typing++;
+  try {
+    const inlet = view?.cardId === key ? view.inlet : null;
+    const left = inlet ? await inlet.insert(text) : { why: strings.screenClosed, rest: text };
+    if (left) losses.add(lost(left.rest === text ? left.why : `${strings.typedPart} ${left.why}`), left.rest, "plain");
+  } finally {
+    typing--;
+  }
+}
+/** Пути файлов в терминал открытой сессии. */
+async function typeFiles(find: () => Promise<Found>) {
+  const { key, name, inlet } = here();
+  const refusal = inlet?.refusal();
+  if (refusal) return dictation.say({ text: refusal });
+  inlet?.focus();
+  typing++;
+  const found = await find().catch((error): Found => ({ paths: [], problem: errorText(error) }));
+  typing--;
+  const paths = found.paths.filter(isTypable);
+  const problem = [found.problem, paths.length < found.paths.length && strings.oddFileName, !found.problem && !found.paths.length && strings.nothingToAttach].filter(Boolean).join(" ");
+  if (paths.length) void type(key, paths.map(escapePath).join(" "), (why) => strings.filesNotTyped(name, why));
+  if (!problem) return;
+  if (here().key === key) dictation.say({ text: problem, tone: "error" });
+  else losses.add(strings.attachFailed(name, problem), "");
+}
 const dictation = createDictation({
   models: voiceModels,
-  here() {
-    const project = view?.root.querySelector("h1")?.textContent ?? "";
-    return view
-      ? { key: view.cardId ?? "", name: project, asker: project, entry: view.entry, root: view.root }
-      : { key: "home", name: strings.newTask, asker: home.asker, entry: compose.entry, root: compose.root };
-  },
+  here,
   onLost: (title, text) => losses.add(title, text, "plain"),
+  onType: (key, name, text) => void type(key, text, (why) => strings.voiceLost(name, why)),
 });
-const settings = createSettings({ onHooks: hooks.open, voice: voiceModels.list });
+const updates = createUpdates({ blocker: unfinished });
+const settings = createSettings({
+  onHooks: hooks.open, voice: voiceModels.list, version: updates.version,
+  onUnsaved: (title, text) => losses.add(title, text, "plain"),
+});
 const openSettings = () => settings.open(current);
-const inDialog = () => settings.root.open || hooks.root.open || voiceModels.root.open;
+const inDialog = () => updates.installing || settings.root.open || hooks.root.open || voiceModels.root.open;
 const home = createHome({ onOpen: openSession, onReview: (id) => void review(id), onSettings: openSettings, onAdd: () => compose.addProject(), onBegin: (project) => compose.begin(project), onDetails: (text) => losses.add(text, "") });
 const compose = createCompose({
   onTrust: openTrust,
@@ -61,7 +99,7 @@ const compose = createCompose({
 const panel = createPanel({
   inner: () => (view ? "project" : "home"),
   // Диктовать можно, глядя в другое окно. Запрос macOS про микрофон тоже забирает фокус.
-  mayCollapse: () => !compose.choosing && !dictation.active,
+  mayCollapse: () => !compose.choosing && !dictation.active && !fileDrop.active,
   onChange(mode, previous) {
     capsule.leave();
     spill.pause(mode === "cap" ? MORPH_MS + 100 : 0);
@@ -76,10 +114,26 @@ const panel = createPanel({
     if (previous !== "cap") return;
     if (view) {
       view.reveal();
-      view.focusReply();
+      view.focus();
     } else focusHome();
     reviewOpened();
   },
+});
+const fileDrop = createFileDrop({
+  panel,
+  target() {
+    if (inDialog()) return null;
+    if (view) return view.inlet && { root: view.inlet.root, take: (paths) => void typeFiles(() => takeFiles(paths)) };
+    return {
+      root: compose.root,
+      take(paths) {
+        compose.entry.attach(takeFiles(paths));
+        compose.input.focus();
+      },
+    };
+  },
+  mayClose: () => !compose.choosing && !dictation.active,
+  onNowhere: () => dictation.say({ text: inDialog() ? strings.filesInDialog : strings.filesNowhere }),
 });
 const capsule = createCapsule({
   onOpen: panel.open,
@@ -91,7 +145,7 @@ function openProject(id: string) {
 }
 const spill = createSpill({ mayShow: () => panel.mode() === "cap" && !dictation.active && !inDialog(), capsule, onOpen: openProject });
 
-const homeView = el("div", { id: "home", className: "view" }, home.root, compose.root);
+const homeView = el("div", { id: "home", className: "view" }, home.root, updates.root, compose.root);
 const projectView = el("div", { id: "project", className: "view" });
 homeView.dataset.view = "home";
 projectView.dataset.view = "project";
@@ -101,6 +155,18 @@ document.body.append(el("div", { id: "panel" }, stage), settings.root, hooks.roo
 createDrops(stage, canvas);
 createTips(stage);
 dictation.place();
+
+/** Что пропало бы при перезапуске: пока оно есть, MADE не обновляется. */
+function unfinished(): string | null {
+  if (dictation.active) return strings.finishVoice;
+  if (inDialog() || compose.choosing) return strings.finishDialog;
+  if (losses.any) return strings.finishLosses;
+  if (!compose.entry.empty) return strings.finishTask;
+  if (typing) return strings.finishTyping;
+  if (settings.unsaved) return strings.finishArgs;
+  const place = unsentAsk();
+  return place ? strings.finishReply(place) : null;
+}
 
 function render(snapshot: Snapshot) {
   if (isOutdated(snapshot, current)) return;
@@ -184,6 +250,7 @@ function openSession(id: string) {
     onNext: openNext,
     onOpen: openSession,
     onHooks: () => hooks.open(true),
+    onFiles: () => void typeFiles(pasteFiles),
     onLateError: (message) => compose.status(message, "error"),
   }));
   reviewOpened();
@@ -222,7 +289,6 @@ const shortcuts: Record<string, () => void> = {
     compose.openPicker();
   },
   KeyT: () => view?.focusTerminal(),
-  KeyR: () => view?.focusReply(),
   Period: () => view?.askStop(),
 };
 
@@ -317,7 +383,7 @@ function offerVoice() {
   // Сама панель раскрывается только при запуске. Потом ждём, когда человек откроет её сам.
   if (panel.mode() === "cap" ? !atLaunch : panel.mode() !== "home") return;
   const focused = document.activeElement;
-  const busy = current.cards.some(isAsking) || inDialog() || dictation.active || compose.choosing || compose.input.value !== ""
+  const busy = current.cards.some(isAsking) || inDialog() || dictation.active || fileDrop.active || compose.choosing || !compose.entry.empty
     || performance.now() - typedAt < QUIET_MS || (focused instanceof HTMLInputElement && focused.value !== "")
     || document.querySelector("[role=menu]:not([hidden])");
   if (busy) return;

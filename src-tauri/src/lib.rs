@@ -1,4 +1,5 @@
 mod activity;
+mod attachments;
 mod claude;
 mod codex;
 mod commands;
@@ -10,6 +11,8 @@ mod hook_settings;
 mod hooks;
 mod hub;
 mod job;
+mod keeper;
+mod launch;
 mod models;
 mod monitor;
 mod notifier;
@@ -22,6 +25,7 @@ mod steps;
 mod store;
 mod strings;
 mod terminal;
+mod updates;
 mod voice;
 mod voice_setup;
 mod window;
@@ -53,7 +57,9 @@ pub fn run() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Terminals::default())
+        .manage(updates::Updates::new())
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::mark_reviewed,
@@ -62,7 +68,8 @@ pub fn run() {
             commands::pick_project,
             commands::remove_project,
             commands::start_task,
-            commands::reply,
+            commands::take_files,
+            commands::paste_files,
             commands::stop_session,
             commands::decide,
             commands::answer,
@@ -81,6 +88,11 @@ pub fn run() {
             commands::stop_recording,
             commands::cancel_recording,
             commands::open_microphone_settings,
+            commands::update_state,
+            commands::check_updates,
+            commands::download_update,
+            commands::install_update,
+            commands::open_releases,
             window::set_panel,
             window::set_spill,
             window::set_keyboard,
@@ -88,6 +100,9 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             fs::create_dir_all(&dir)?;
+            let pasted = attachments::Pasted::new(&dir);
+            pasted.keep_clean();
+            app.manage(pasted);
             let store = Store::open(&dir.join("made.db"))?;
             let voice_choice = store.voice_choice()?;
             let config = store.hooks_config(Config::generate)?;
@@ -107,6 +122,7 @@ pub fn run() {
             window::setup(app.handle())?;
             notifier::request_permission();
             monitor::start(app.handle().clone());
+            updates::start(app.handle().clone());
             Ok(())
         })
         .on_page_load(|webview, page| {

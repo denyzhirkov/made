@@ -794,7 +794,7 @@ mod tests {
 
     #[test]
     fn new_settings_apply_to_a_held_request_and_survive_a_restart() {
-        use crate::{monitor::Monitor, settings::Settings, store::Store};
+        use crate::{monitor::Monitor, store::Store};
         use serde_json::json;
         let path = std::env::temp_dir().join(format!("made-settings-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -810,9 +810,9 @@ mod tests {
 
         let (c, ask) = held_by_subagent(&hub);
         let later = now_ms() + 2 * 60_000;
-        let set = |handover_minutes, now| {
-            let settings = Settings { handover_minutes };
-            monitor.change_settings(settings, now).unwrap();
+        let set = |handover_minutes: i64, now| {
+            let change = json!({ "handoverMinutes": handover_minutes });
+            monitor.change_settings(&change, now).unwrap();
         };
         set(10, later);
         assert_eq!(asks(&hub).len(), 1);
@@ -825,7 +825,7 @@ mod tests {
         assert!(asks(&hub).is_empty() && hub.is_waiting(&ask));
 
         assert!(monitor
-            .set_settings(json!({ "handoverMinutes": 61 }))
+            .set_settings(&json!({ "handoverMinutes": 61 }), false)
             .is_err());
         assert_eq!(minutes(&monitor), 60);
         drop(monitor);
@@ -860,6 +860,7 @@ mod tests {
             session: format!("s{session}"),
             cwd: "/p".into(),
             agent: None,
+            bypass: None,
             source: Source::Server,
             kind: EventKind::Permission {
                 tool: "Bash".into(),

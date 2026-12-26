@@ -4,9 +4,9 @@ use crate::strings::{say, t};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
@@ -15,11 +15,12 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
     activity::{Activity, Source},
-    domain::{self, Card, Change, Phase, Project, Provider, Session, Tracker},
+    domain::{self, Card, Change, Launch, Phase, Project, Provider, Session, Tracker},
     driver::Driver,
-    error::Result,
+    error::{bypass, Result},
     hook_settings::{self, Plan},
     hub::{Hub, Signal},
+    keeper::Keeper,
     models::Choice,
     notifier,
     settings::Settings,
@@ -67,8 +68,12 @@ struct Inner {
     tracker: Tracker,
     sessions: Vec<Session>,
     projects: Vec<String>,
-    /// Чем в последний раз запускали задачу, по папкам.
-    launched: HashMap<String, Provider>,
+    /// С чем в последний раз запускали задачу, по папкам.
+    launched: HashMap<String, Launch>,
+    /// Короткие идентификаторы сессий, которые просили не гасить.
+    kept: HashSet<String>,
+    /// Ответил ли Claude Code на последний опрос.
+    claude_fresh: bool,
     /// Кто ведёт запущенную сессию, пока её нет в списке.
     started: HashMap<String, Provider>,
     /// Кто хотя бы раз ответил на опрос.
@@ -100,8 +105,12 @@ pub struct Monitor {
     drivers: Vec<Box<dyn Driver>>,
     /// Последний показанный план: применить можно только его.
     plan: Mutex<Option<Plan>>,
-    /// Ответ и остановка одной сессии идут по очереди, иначе появится её копия.
-    acting: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Параметры запуска проверяются по очереди: иначе раннее изменение, которое
+    /// проверялось дольше, затёрло бы позднее.
+    checking: Mutex<()>,
+    keeper: Keeper,
+    /// Занят, пока выполняется то, что нельзя оборвать перезапуском.
+    work: RwLock<()>,
 }
 
 impl Monitor {
@@ -113,6 +122,7 @@ impl Monitor {
         let tracker = Tracker::new(store.load_memory()?);
         let projects = store.projects()?;
         let launched = store.launches()?;
+        let kept = store.kept()?;
         let settings = store.settings()?;
         Ok(Self {
             inner: Mutex::new(Inner {
@@ -123,6 +133,8 @@ impl Monitor {
                 sessions: vec![],
                 projects,
                 launched,
+                kept,
+                claude_fresh: false,
                 started: HashMap::new(),
                 answered: HashSet::new(),
                 owners: HashMap::new(),
@@ -133,12 +145,27 @@ impl Monitor {
             hub,
             drivers,
             plan: Mutex::default(),
-            acting: Mutex::default(),
+            checking: Mutex::default(),
+            keeper: Keeper::default(),
+            work: RwLock::default(),
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().expect("поток монитора упал")
+    }
+
+    fn working(&self) -> RwLockReadGuard<'_, ()> {
+        self.work.read().expect("поток монитора упал")
+    }
+
+    /// `None`, если сейчас что-то отправляется. Пока это держат, новое не начнётся.
+    pub fn quiet(&self) -> Option<RwLockWriteGuard<'_, ()>> {
+        self.work.try_write().ok()
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -173,17 +200,37 @@ impl Monitor {
         Ok(self.lock().store.save_voice_choice(choice)?)
     }
 
-    pub fn set_settings(&self, value: Value) -> Result<()> {
-        self.change_settings(Settings::parse(value)?, now_ms())
+    /// Меняет только присланные поля: остальные окно могло помнить старыми.
+    /// `consent`: человек согласен на параметры, с которыми не спрашивают разрешений.
+    pub fn set_settings(&self, change: &Value, consent: bool) -> Result<()> {
+        let has_args = ["claudeArgs", "codexArgs"]
+            .iter()
+            .any(|key| !change[key].is_null());
+        let _turn = has_args.then(|| self.checking.lock().expect("поток монитора упал"));
+        let old = self.settings();
+        let new = old.with(change)?;
+        let mut bypasses = false;
+        // Агент отвечает долго, поэтому спрашиваем его без общей блокировки.
+        for provider in [Provider::Claude, Provider::Codex] {
+            let args = new.args(provider);
+            if args != old.args(provider) {
+                bypasses |= self.driver(provider)?.check_args(args)?;
+            }
+        }
+        if bypasses && !consent {
+            return Err(bypass());
+        }
+        self.change_settings(change, now_ms())
     }
 
     /// Действует сразу, в том числе на уже удержанные запросы.
-    pub fn change_settings(&self, settings: Settings, now: i64) -> Result<()> {
+    pub fn change_settings(&self, change: &Value, now: i64) -> Result<()> {
         let mut inner = self.lock();
+        let settings = inner.settings.with(change)?;
         inner.store.save_settings(&settings)?;
+        let limit = settings.handover_ms();
         inner.settings = settings;
-        self.hub
-            .hand_over(&inner.sessions, settings.handover_ms(), now);
+        self.hub.hand_over(&inner.sessions, limit, now);
         drop(inner);
         self.hub.changed.raise();
         Ok(())
@@ -207,49 +254,67 @@ impl Monitor {
         Ok(())
     }
 
-    pub fn start_task(&self, project: &str, prompt: &str, provider: Provider) -> Result<String> {
-        let id = self.driver(provider)?.start(Path::new(project), prompt)?;
+    /// `keep`: не давать агенту гасить сессию после завершения.
+    pub fn start_task(
+        &self,
+        project: &str,
+        prompt: &str,
+        provider: Provider,
+        keep: bool,
+    ) -> Result<String> {
+        let _work = self.working();
+        let settings = self.settings();
+        let args = settings.args(provider);
+        let id = self
+            .driver(provider)?
+            .start(Path::new(project), prompt, args)?;
         let mut inner = self.lock();
         inner.started.insert(id.clone(), provider);
-        inner.launched.insert(project.into(), provider);
+        let launch = Launch { provider, keep };
+        inner.launched.insert(project.into(), launch);
         // Задача уже идёт: ошибка здесь подтолкнула бы запустить её второй раз.
-        if let Err(e) = inner.store.save_launch(project, provider) {
-            eprintln!("не удалось запомнить агента папки: {e}");
+        if let Err(e) = inner.store.save_launch(project, launch) {
+            eprintln!("не удалось запомнить выбор для папки: {e}");
+        }
+        // Простаивающие сессии гасит только Claude Code.
+        if keep && provider == Provider::Claude {
+            inner.set_kept(&id, true);
         }
         drop(inner);
         self.refresh();
         Ok(id)
     }
 
-    /// Состояние проверяем заново: по устаревшему можно открыть копию разговора.
-    pub fn reply(&self, short_id: &str, text: &str) -> Result<()> {
-        let turn = self.turn(short_id);
-        let _turn = turn.lock().expect("поток монитора упал");
-        let driver = self.owner(short_id)?;
-        let session = driver.session(short_id)?.ok_or(t(
-            "Такой сессии больше нет",
-            "That session no longer exists",
-        ))?;
-        driver.reply(&session, text)?;
-        self.refresh();
-        Ok(())
-    }
-
-    fn turn(&self, short_id: &str) -> Arc<Mutex<()>> {
-        let mut acting = self.acting.lock().expect("поток монитора упал");
-        acting.entry(short_id.into()).or_default().clone()
-    }
-
     pub fn stop(&self, short_id: &str) -> Result<()> {
-        let turn = self.turn(short_id);
-        let _turn = turn.lock().expect("поток монитора упал");
-        self.owner(short_id)?.stop(short_id)?;
+        let _work = self.working();
+        let agent = self.owner(short_id)?;
+        // Раньше остановки: подключение к остановленной запустило бы её снова.
+        let kept = self.lock().kept.contains(short_id);
+        if kept {
+            self.lock().set_kept(short_id, false);
+            self.keeper.release(short_id);
+        }
+        let stopped = agent.stop(short_id);
+        if kept && stopped.is_err() {
+            self.lock().set_kept(short_id, true);
+        }
         self.refresh();
-        Ok(())
+        stopped
     }
 
     pub fn attach(&self, short_id: &str) -> Result<Program> {
         self.owner(short_id)?.attach(short_id)
+    }
+
+    /// Держат, пока терминал сессии открыт в окне.
+    pub fn view(&self, short_id: &str) -> Arc<()> {
+        self.keeper.view(short_id)
+    }
+
+    fn keep(&self, now: Instant) {
+        let fresh = self.lock().claude_fresh;
+        let wanted = || self.lock().kept_alive();
+        self.keeper.sync(wanted, fresh, now, |id| self.attach(id));
     }
 
     /// Подтверждать доверие в терминале просит только Claude Code.
@@ -282,11 +347,13 @@ impl Monitor {
     }
 
     pub fn decide(&self, ask: &str, allow: bool, message: Option<&str>) -> Result<()> {
+        let _work = self.working();
         self.drop_answered();
         self.hub.decide(ask, allow, message)
     }
 
     pub fn answer(&self, ask: &str, answers: &[String]) -> Result<()> {
+        let _work = self.working();
         self.drop_answered();
         self.hub.answer(ask, answers)
     }
@@ -298,7 +365,7 @@ impl Monitor {
     }
 
     pub fn plan_hooks(&self, install: bool) -> Result<Plan> {
-        let settings = self.lock().settings;
+        let settings = self.settings();
         let plan = hook_settings::plan(
             &hook_settings::user_file()?,
             self.hub.endpoint(Source::User),
@@ -310,6 +377,7 @@ impl Monitor {
     }
 
     pub fn apply_hooks(&self, install: bool, diff: &str) -> Result<String> {
+        let _work = self.working();
         let shown = self.plan.lock().expect("поток монитора упал").take();
         let shown = shown.filter(|p| p.diff == diff).ok_or(t(
             "Сначала посмотри, что изменится в файле",
@@ -388,10 +456,12 @@ impl Monitor {
     }
 
     fn poll(&self) -> Vec<Change> {
-        let poll = self.ask_agents();
+        let mut poll = self.ask_agents();
         let saved = self.save_activity();
         let mut guard = self.lock();
         let inner = &mut *guard;
+        inner.tracker.keep_finished(&mut poll.sessions);
+        inner.claude_fresh = poll.answered.contains(&Provider::Claude);
         // Сессии агента, который не ответил, остаются прежними.
         inner
             .sessions
@@ -403,6 +473,9 @@ impl Monitor {
         if poll.answered.is_empty() {
             inner.error = poll.error;
             return vec![];
+        }
+        if inner.claude_fresh {
+            inner.forget_kept();
         }
         let mut new = poll.answered;
         new.retain(|p| inner.answered.insert(*p));
@@ -430,6 +503,37 @@ impl Monitor {
 }
 
 impl Inner {
+    fn set_kept(&mut self, id: &str, keep: bool) {
+        match keep {
+            true => self.kept.insert(id.into()),
+            false => self.kept.remove(id),
+        };
+        if let Err(e) = self.store.save_kept(id, keep) {
+            eprintln!("не удалось запомнить, гасить ли сессию {id}: {e}");
+        }
+    }
+
+    /// Погасшую не трогаем: подключение запустило бы её снова.
+    fn kept_alive(&self) -> HashSet<String> {
+        let alive = self.sessions.iter().filter(|s| s.alive);
+        let ids = alive.filter_map(|s| s.short_id.as_ref());
+        ids.filter(|id| self.kept.contains(*id)).cloned().collect()
+    }
+
+    /// Удалённых сессий в списке уже нет, а только что запущенных ещё нет.
+    fn forget_kept(&mut self) {
+        let listed: HashSet<_> = self
+            .sessions
+            .iter()
+            .filter_map(|s| s.short_id.as_deref())
+            .collect();
+        let known = |id: &String| listed.contains(&**id) || self.started.contains_key(id);
+        let gone: Vec<_> = self.kept.iter().filter(|id| !known(id)).cloned().collect();
+        for id in gone {
+            self.set_kept(&id, false);
+        }
+    }
+
     fn save(&mut self) -> Result<()> {
         self.store.save_memory(self.tracker.memory()).map_err(|e| {
             say!(
@@ -452,7 +556,7 @@ impl Inner {
             revision: self.revision,
             loaded: !self.answered.is_empty(),
             cards: self.tracker.cards(&self.sessions, &asks),
-            settings: self.settings,
+            settings: self.settings.clone(),
             activity,
             projects: domain::projects(&self.projects, &self.sessions, &self.launched),
             providers: installed.iter().map(|(p, _)| *p).collect(),
@@ -481,6 +585,7 @@ pub fn start(app: AppHandle) {
                 }
             }
             monitor.hub.changed.raise();
+            monitor.keep(Instant::now());
             monitor.hurry.wait(INTERVAL);
         }
     });
@@ -563,12 +668,19 @@ mod tests {
         fn list(&self) -> Result<Vec<Session>> {
             self.list.lock().unwrap().clone()
         }
-        fn start(&self, _: &Path, _: &str) -> Result<String> {
-            Ok("new".into())
+        fn check_args(&self, args: &str) -> Result<bool> {
+            self.called(format!("check {args}"));
+            if args.contains("slow") {
+                thread::sleep(Duration::from_millis(200));
+            }
+            match args.contains("bad") {
+                true => Err("не принят".into()),
+                false => Ok(args.contains("bypass")),
+            }
         }
-        fn reply(&self, session: &Session, text: &str) -> Result<()> {
-            self.called(format!("reply {} {text}", session.id));
-            Ok(())
+        fn start(&self, _: &Path, _: &str, args: &str) -> Result<String> {
+            self.called(format!("start {args}"));
+            Ok("new".into())
         }
         fn stop(&self, short_id: &str) -> Result<()> {
             self.called(format!("stop {short_id}"));
@@ -713,13 +825,16 @@ mod tests {
         let codex = Fake::new(Codex, Ok(vec![session(Codex, "b", Phase::Done)]));
         let (path, monitor) = two_agents("owner", &claude, &codex);
         monitor.poll();
-        monitor.reply("a", "x").unwrap();
-        monitor.reply("b", "y").unwrap();
+        monitor.stop("a").unwrap();
+        monitor.stop("b").unwrap();
         // Запущенной сессии ещё нет в списке.
-        let id = monitor.start_task("/p", "hi", Codex).unwrap();
+        let id = monitor.start_task("/p", "hi", Codex, false).unwrap();
         monitor.stop(&id).unwrap();
-        assert_eq!(*claude.calls.lock().unwrap(), ["reply a x"]);
-        assert_eq!(*codex.calls.lock().unwrap(), ["reply b y", "stop new"]);
+        assert_eq!(*claude.calls.lock().unwrap(), ["stop a"]);
+        assert_eq!(
+            *codex.calls.lock().unwrap(),
+            ["stop b", "start ", "stop new"]
+        );
 
         let provider = |m: &Monitor| m.snapshot().projects[0].provider;
         assert_eq!(provider(&monitor), Codex);
@@ -728,6 +843,141 @@ mod tests {
         monitor.poll();
         assert_eq!(provider(&monitor), Codex);
         assert_eq!(monitor.snapshot().providers, [Claude, Codex]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_kept_session_is_remembered_until_it_is_stopped_or_gone() {
+        use Provider::{Claude, Codex};
+        let new = |alive| Session {
+            alive,
+            ..session(Claude, "new", Phase::Done)
+        };
+        let claude = Fake::new(Claude, Ok(vec![]));
+        let codex = Fake::new(Codex, Ok(vec![]));
+        let (path, monitor) = two_agents("kept", &claude, &codex);
+        let start = |m: &Monitor, provider| m.start_task("/p", "hi", provider, true).unwrap();
+        let alive = |m: &Monitor| m.lock().kept_alive().len();
+        start(&monitor, Codex);
+        assert!(monitor.lock().kept.is_empty());
+        start(&monitor, Claude);
+        // Запущенной ещё нет в списке.
+        monitor.poll();
+        assert_eq!(monitor.lock().kept.len(), 1);
+        claude.set(Ok(vec![new(true)]));
+        monitor.poll();
+        assert_eq!(alive(&monitor), 1);
+        assert!(monitor.snapshot().projects[0].keep);
+
+        drop(monitor);
+        let monitor = with(Store::open(&path).unwrap(), &claude, &codex);
+        monitor.poll();
+        assert_eq!(alive(&monitor), 1);
+        claude.set(Ok(vec![new(false)]));
+        monitor.poll();
+        assert_eq!((alive(&monitor), monitor.lock().kept.len()), (0, 1));
+        claude.set(down());
+        monitor.poll();
+        assert_eq!(monitor.lock().kept.len(), 1);
+        claude.set(Ok(vec![]));
+        monitor.poll();
+        assert!(Store::open(&path).unwrap().kept().unwrap().is_empty());
+
+        start(&monitor, Claude);
+        monitor.stop("new").unwrap();
+        assert!(monitor.lock().kept.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_sent_while_the_app_is_being_replaced() {
+        let claude = Fake::new(
+            Provider::Claude,
+            Ok(vec![session(Provider::Claude, "a", Phase::Done)]),
+        );
+        let codex = Fake::new(Provider::Codex, Ok(vec![]));
+        let (path, monitor) = two_agents("quiet", &claude, &codex);
+        thread::scope(|scope| {
+            let quiet = monitor.quiet().unwrap();
+            let stop = scope.spawn(|| monitor.stop("a"));
+            thread::sleep(Duration::from_millis(50));
+            assert!(claude.calls.lock().unwrap().is_empty());
+            drop(quiet);
+            stop.join().unwrap().unwrap();
+        });
+        assert_eq!(*claude.calls.lock().unwrap(), ["stop a"]);
+        let sending = monitor.working();
+        assert!(monitor.quiet().is_none());
+        drop(sending);
+        assert!(monitor.quiet().is_some());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn launch_args_are_checked_before_consent_and_reach_new_tasks() {
+        use crate::error::Code;
+        let claude = Fake::new(Provider::Claude, Ok(vec![]));
+        let codex = Fake::new(Provider::Codex, Ok(vec![]));
+        let (path, monitor) = two_agents("args", &claude, &codex);
+        let set = |key: &str, args: &str, consent| {
+            monitor.set_settings(&serde_json::json!({ key: args }), consent)
+        };
+        let saved = || monitor.settings().claude_args;
+
+        // О согласии на то, что всё равно не запустится, не спрашиваем.
+        let both = serde_json::json!({ "claudeArgs": "bypass", "codexArgs": "bad" });
+        let e = monitor.set_settings(&both, false).unwrap_err();
+        assert_eq!(e.code, Code::Other);
+        assert_eq!(
+            set("claudeArgs", "bad bypass", true).unwrap_err().code,
+            Code::Other
+        );
+        assert_eq!(
+            set("claudeArgs", "bypass", false).unwrap_err().code,
+            Code::Bypass
+        );
+        assert_eq!(saved(), "");
+        set("claudeArgs", "bypass", true).unwrap();
+
+        // Согласие уже дано, а остальные настройки агента не касаются.
+        claude.calls.lock().unwrap().clear();
+        set("claudeArgs", "bypass", false).unwrap();
+        let other = serde_json::json!({ "handoverMinutes": 5 });
+        monitor.set_settings(&other, false).unwrap();
+        assert!(claude.calls.lock().unwrap().is_empty());
+
+        monitor
+            .start_task("/p", "hi", Provider::Claude, false)
+            .unwrap();
+        assert_eq!(*claude.calls.lock().unwrap(), ["start bypass"]);
+        assert_eq!(
+            Store::open(&path).unwrap().settings().unwrap().claude_args,
+            "bypass"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn slow_check_blocks_nothing_and_loses_no_change() {
+        let claude = Fake::new(Provider::Claude, Ok(vec![]));
+        let codex = Fake::new(Provider::Codex, Ok(vec![]));
+        let (path, monitor) = two_agents("args-race", &claude, &codex);
+        let set = |change: Value| monitor.set_settings(&change, false).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| set(serde_json::json!({ "claudeArgs": "slow" })));
+            while claude.calls.lock().unwrap().is_empty() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let started = std::time::Instant::now();
+            monitor.poll();
+            set(serde_json::json!({ "handoverMinutes": 9 }));
+            assert!(started.elapsed() < Duration::from_millis(150));
+            assert_eq!(monitor.settings().claude_args, "");
+            set(serde_json::json!({ "claudeArgs": "later", "codexArgs": "x" }));
+        });
+        let end = monitor.settings();
+        assert_eq!((&*end.claude_args, &*end.codex_args), ("later", "x"));
+        assert_eq!(end.handover_minutes, 9);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -757,7 +1007,9 @@ mod tests {
         };
         let hub = Arc::new(Hub::new(config, HashMap::new()));
         let monitor = Monitor::new(Store::open(&path).unwrap(), hub, vec![]).unwrap();
-        let e = monitor.start_task("/p", "hi", Provider::Codex).unwrap_err();
+        let e = monitor
+            .start_task("/p", "hi", Provider::Codex, false)
+            .unwrap_err();
         assert!(e.message.contains("Codex"), "{e:?}");
         std::fs::remove_file(path).unwrap();
     }

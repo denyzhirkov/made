@@ -1,25 +1,39 @@
-import { reply, startTask, stopSession } from "./api.ts";
-import type { Activity, ApiError, Card, Snapshot } from "./api.ts";
+import { stopSession } from "./api.ts";
+import type { Activity, Ask, Card, Snapshot } from "./api.ts";
 import { createAskSlot } from "./ask.ts";
+import { createBypass } from "./bypass.ts";
 import { createDrop, setDrop } from "./drops.ts";
 import { el, errorText, setText } from "./dom.ts";
-import { createEntry, joinText } from "./entry.ts";
-import type { Entry } from "./entry.ts";
 import { createFlow } from "./flow.ts";
 import { tilde } from "./format.ts";
 import { phrase } from "./phrase.ts";
 import { askerName, placeOf, arrangeHome, groupProjects, liveAgents, toneOf } from "./projects.ts";
 import type { ProjectGroup } from "./projects.ts";
-import { canReply, canStop, identity, isAsking, nextAsking } from "./state.ts";
+import { canStop, identity, isAsking, nextAsking } from "./state.ts";
 import { strings } from "./strings.ts";
 import { createTerminal } from "./terminal.ts";
 import { isClipped, setHint } from "./tip.ts";
+import { pieces } from "./typed.ts";
+
+/** Строка ввода самого агента, в его терминале. */
+export interface Inlet {
+  /** Место, куда попадёт вставленное: его подсвечивают. */
+  root: HTMLElement;
+  /** Почему вставить нельзя, если это уже известно. */
+  refusal(): string | null;
+  /** Показывает терминал и ставит в него фокус. */
+  focus(): void;
+  /** Вставляет, как только терминал готов, но не отправляет. Возвращает то, что не вставилось, и причину. */
+  insert(text: string): Promise<{ why: string; rest: string } | null>;
+}
 
 /** Экран поверх главной: сессия проекта или подтверждение доверия. */
 export interface View {
   root: HTMLElement;
-  /** Строка ввода, если писать отсюда можно. */
-  entry: Entry | null;
+  /** Правый край шапки: здесь микрофон и ход записи. */
+  tools: HTMLElement;
+  /** `null`: терминала этой сессии здесь нет. */
+  inlet: Inlet | null;
   cardId: string | null;
   /** Если у карточки она стала другой, экран строят заново. */
   identity: string | null;
@@ -30,17 +44,13 @@ export interface View {
   /** Панель снова раскрыли. */
   reveal(): void;
   focusTerminal(): void;
-  focusReply(): void;
+  /** Фокус, с которым экран встречает человека. */
+  focus(): void;
   askStop(): void;
   /** `true`, если Esc уже отработал внутри и закрывать вид не нужно. */
   cancel(): boolean;
   dispose(): void;
 }
-
-const drafts = new Map<string, string>();
-/** Ответы, доставку которых ещё не подтвердили. Живут дольше экрана: его могут закрыть и открыть снова. */
-const inFlight = new Map<string, { text: string; result: Promise<boolean> }>();
-let shownId: string | null = null;
 
 export function backButton(onBack: () => void) {
   const node = el("button", { type: "button", className: "lk back", textContent: strings.allProjects, onclick: onBack });
@@ -58,6 +68,8 @@ export function createSession(
     onNext: () => void;
     onOpen: (id: string) => void;
     onHooks: () => void;
+    /** В терминал вставляют файлы или картинку. */
+    onFiles: () => void;
     /** Ошибка, пришедшая после ухода с экрана. */
     onLateError: (message: string) => void;
   },
@@ -66,17 +78,14 @@ export function createSession(
   let activity: Activity | undefined;
   let project: ProjectGroup | undefined;
   let gone = false;
-  let opened = false;
-  /** Следующая отправка начнёт новую сессию: эту продолжить нельзя. */
-  let startFresh = false;
-  /** Новая сессия, которую откроем, как только она появится в снимке. */
-  let awaited: string | null = null;
+  let disposed = false;
   const { id, shortId, projectPath } = card;
 
   const drop = createDrop(projectPath, "idle");
   const name = el("h1", { className: "el" });
   const state = el("span", { className: "state num" });
   const by = el("span", { className: "by", hidden: true });
+  const bypass = createBypass();
   const task = el("p", { className: "el" });
   const next = el("button", { type: "button", className: "lk next", onclick: options.onNext, hidden: true });
   const stopArea = el("div", { className: "stop" });
@@ -86,9 +95,10 @@ export function createSession(
   setHint(toggle, () => ({ dim: "⌘T" }));
   setHint(task, () => ({ text: isClipped(task) ? card.name : "", dim: tilde(projectPath) }));
   setHint(name, () => (isClipped(name) ? { text: name.textContent } : null));
+  const back = backButton(options.onBack);
+  const tools = el("div", { className: "tools" }, others, stopArea, toggle, back);
   const header = el("header", { className: "ph" },
-    drop, el("div", { className: "names" }, el("div", {}, name, state, by), task),
-    el("div", { className: "tools" }, others, stopArea, toggle, backButton(options.onBack)));
+    drop, el("div", { className: "names" }, el("div", {}, name, state, bypass, by), task), tools);
   const sessions = el("nav", { className: "sessions", ariaLabel: strings.sessionsLabel });
   const row = el("div", { className: "row" }, sessions, next);
 
@@ -102,87 +112,49 @@ export function createSession(
   body.dataset.clip = "";
   const root = el("main", { className: "session" }, header, row, body, side);
 
-  const terminal = card.kind === "background" && shortId ? createTerminal({ kind: "session", shortId }) : null;
-  const entry = terminal && shortId ? createReply(shortId) : null;
-  if (terminal && entry) {
-    body.append(terminal.root);
-    root.append(entry.root);
-  }
-  let onTerminal = false;
+  const terminal = card.kind === "background" && shortId ? createTerminal({ kind: "session", shortId }, { onFiles: options.onFiles }) : null;
+  if (terminal) body.append(terminal.root);
+  let onTerminal = terminal !== null;
+  let asked = false;
+  /** Всё, чего сессия сейчас ждёт от человека. */
+  let calls: string[] = [];
 
-  function createReply(target: string) {
-    const created = createEntry({
-      lead: el("span", { className: "lead" }, el("span", { className: "to", textContent: strings.to }), " ", el("b", { className: "el", textContent: card.project })),
-      label: strings.reply,
-      placeholder: strings.replyPlaceholder,
-      submitLabel: strings.send,
-      busyLabel: strings.sending,
-      hint: "⏎",
-      async onSubmit(text) {
-        if (!startFresh && !canReply(card)) {
-          // Фокус остаётся здесь: следующий Enter не должен одобрить запрос в терминале.
-          const need = card.phase.kind === "waiting" ? card.phase.reason : "unspecified";
-          created.status(strings.replyBlocked(strings.needs[need]), "error");
-          return false;
-        }
-        const fresh = startFresh;
-        startFresh = false;
-        const working = card.phase.kind === "working";
-        const result = deliver(text, async () => {
-          if (fresh) awaited = await startTask(projectPath, text, card.provider);
-          else await reply(target, text);
-        });
-        inFlight.set(id, { text, result });
-        const sent = await follow(text, result);
-        if (sent && fresh) created.status(strings.started(card.project));
-        else if (sent && working) created.sent(text, strings.sentBusy);
-        return sent;
-      },
-    });
-    // Обычный ответ и подхваченный с прошлого экрана заканчиваются одинаково.
-    const follow = async (text: string, result: Promise<boolean>) => {
-      try {
-        const sent = await result;
-        created.sent(text, strings.sent);
-        return sent;
-      } catch (error) {
-        if ((error as ApiError)?.code !== "no_transcript") throw error;
-        created.status(strings.noTranscript, "error", {
-          label: strings.sendToNew,
-          run() {
-            startFresh = true;
-            void created.submit().finally(() => (startFresh = false));
-          },
-        });
-        return false;
-      }
-    };
-    const pending = inFlight.get(id);
-    if (pending) void created.follow(pending.text, follow(pending.text, pending.result));
-    created.input.addEventListener("input", () => created.status(""));
-    return created;
-  }
-
-  async function deliver(text: string, send: () => Promise<void>) {
-    try {
-      await send();
-      return true;
-    } catch (error) {
-      if (shownId !== id) {
-        drafts.set(id, joinText(text, drafts.get(id) ?? ""));
-        options.onLateError(strings.replyFailed(card.project, errorText(error)));
-      }
-      throw error;
-    } finally {
-      inFlight.delete(id);
+  /** Почему в терминал сейчас ничего не вставить. */
+  function refusal(): string | null {
+    if (disposed) return strings.screenClosed;
+    // В окне разрешения текст мог бы выбрать ответ.
+    if (isAsking(card) || activity?.asks.length) {
+      return strings.typeWaiting(strings.needs[card.phase.kind === "waiting" ? card.phase.reason : "unspecified"]);
     }
+    return terminal?.running ? null : strings.terminalNotOpen;
+  }
+
+  /** Вставки идут по одной, чтобы их куски не перемешались. */
+  let queue: Promise<unknown> = Promise.resolve();
+  function insert(text: string) {
+    const result = queue.then(() => insertNow(pieces(text)));
+    queue = result;
+    return result;
+  }
+
+  async function insertNow(left: string[]) {
+    while (left.length) {
+      const why = refusal();
+      if (why) return { why, rest: left.join("").trimEnd() };
+      showTerminal(true, false);
+      if (await terminal!.insert(left[0]!)) left.shift();
+      else await terminal!.settled();
+    }
+    // Человек уже занят другим: его следующий Enter не должен отправить вставленное.
+    if (document.activeElement === document.body) terminal!.focus();
+    return null;
   }
 
   /** То, что нельзя увидеть или сделать отсюда, и что с этим можно сделать. */
-  function renderNotice(asked: boolean) {
+  function renderNotice() {
     // Ни хуки Claude Code, ни `/bg` сессии Codex не помогут.
     const codex = card.provider === "codex";
-    const key = JSON.stringify([gone, card.phase, card.group, card.alive, activity?.summary, !!activity, asked]);
+    const key = JSON.stringify([gone, card.phase, card.group, card.alive, activity?.summary, !!activity, asked, onTerminal]);
     if (notice.dataset.key === key) return;
     notice.dataset.key = key;
     const text = (value: string, className = "") => el("p", { className, textContent: value });
@@ -193,13 +165,13 @@ export function createSession(
         text(`${strings.asksFor} ${strings.needs[card.phase.kind === "waiting" ? card.phase.reason : "unspecified"]}`, "q"),
         text(terminal ? strings.askInTerminal : strings.answerInYourTerminal, "hint"),
       );
-    } else if (activity?.summary && !asked) parts.push(text(activity.summary, "summary"));
+    } else if (activity?.summary && !asked && !onTerminal) parts.push(text(activity.summary, "summary"));
     if (!gone && !activity) {
       if (card.kind === "interactive") {
         if (!codex) parts.push(text(strings.noHooks, "hint"), el("div", { className: "bt" },
           el("button", { type: "button", className: "b", textContent: strings.connectHooks, onclick: options.onHooks })));
       } else if (!terminal) parts.push(text(strings.noShortId(strings.providers[card.provider]), "hint"));
-      else parts.push(text(strings.noSteps, "hint steps"));
+      else if (!onTerminal) parts.push(text(strings.noSteps, "hint"));
     }
     if (!gone && card.kind === "interactive" && codex) parts.push(text(strings.codexInteractive, "hint"));
     else if (!gone && card.kind === "interactive") {
@@ -213,7 +185,7 @@ export function createSession(
     const list = activity?.tasks ?? [];
     const changed = activity?.files ?? [];
     const key = JSON.stringify([list, changed]);
-    root.classList.toggle("wide", !list.length && !changed.length);
+    root.classList.toggle("wide", onTerminal || (!list.length && !changed.length));
     if (side.dataset.key === key) return;
     side.dataset.key = key;
     const done = list.filter((t) => t.state === "done").length;
@@ -272,16 +244,17 @@ export function createSession(
     row.classList.toggle("solo", own.length < 2);
   }
 
-  function showTerminal(value: boolean) {
+  function showTerminal(value: boolean, focused = true) {
     if (!terminal || onTerminal === value) return;
     onTerminal = value;
     renderPane();
+    renderNotice();
+    renderSide();
+    view.tick(Date.now());
     if (!value) return void toggle.focus();
-    // `claude attach` запустил бы завершённый процесс заново, это решает человек.
-    if (!opened && card.alive) openTerminal();
-    else if (!opened) terminal.offer(strings.terminalAsleep);
-    else terminal.reveal();
-    terminal.focus();
+    if (terminal.opened) terminal.reveal();
+    else if (card.alive) terminal.open();
+    if (focused) terminal.focus();
   }
 
   function renderPane() {
@@ -289,6 +262,9 @@ export function createSession(
     root.classList.toggle("on-terminal", onTerminal);
     toggle.hidden = !terminal;
     setText(toggle, onTerminal ? strings.agents : strings.terminalTab);
+    // Рядом с терминалом карточка прокручивается сама, а не вместе с экраном.
+    if (onTerminal) slot.root.dataset.clip = "";
+    else delete slot.root.dataset.clip;
     flow.root.hidden = onTerminal || !activity?.agents.length;
   }
 
@@ -343,61 +319,55 @@ export function createSession(
       await stopSession(shortId);
     } catch (error) {
       problem = errorText(error);
-      if (shownId !== id) options.onLateError(strings.stopFailed(card.project, problem));
+      if (disposed) options.onLateError(strings.stopFailed(card.project, problem));
     }
     stopMode = "idle";
     const idle = document.activeElement === document.body || stopArea.contains(document.activeElement);
     renderStop(problem);
-    if (shownId === id && idle) entry?.input.focus();
+    if (!disposed && idle) focus();
   }
 
-  function openTerminal() {
-    opened = true;
-    terminal?.open();
+  function focus() {
+    // Ни одна кнопка решения фокус сама не получает. И Enter в терминале не должен ответить на вопрос, который ещё не прочитан.
+    if (terminal && onTerminal && !activity?.asks.length) terminal.focus();
+    else (terminal ? toggle : back).focus();
   }
 
-  function renderReply() {
-    if (!entry) return;
-    const blocked = !canReply(card);
-    entry.root.classList.toggle("blocked", blocked);
-    entry.input.placeholder = !blocked
-      ? strings.replyPlaceholder
-      : activity?.asks.length ? strings.answerAbove : strings.answerInTerminal;
+  function watchCalls(asks: Ask[]) {
+    const before = calls;
+    calls = asks.map((ask) => ask.id);
+    if (isAsking(card)) calls.push(JSON.stringify([card.phase, card.since]));
+    if (!terminal || !onTerminal) return;
+    // Нажатие, начатое до нового вопроса, не должно на него ответить.
+    if (calls.some((call) => !before.includes(call))) terminal.reveal();
+    // Вопрос решён, а его кнопка исчезла вместе с фокусом.
+    else if (before.length && !calls.length && document.activeElement === document.body
+      && !document.querySelector("dialog[open]") && root.checkVisibility({ visibilityProperty: true })) {
+      terminal.reveal();
+      terminal.focus();
+    }
   }
 
   const view: View = {
     root,
-    entry,
+    tools,
+    inlet: terminal && {
+      root: terminal.root,
+      refusal,
+      insert,
+      focus() {
+        showTerminal(true, false);
+        terminal.focus();
+      },
+    },
     cardId: id,
     identity: identity(initial),
     mount() {
-      shownId = id;
-      // Не раньше: прежний экран этой же сессии сохраняет черновик, когда его убирают.
-      if (entry && drafts.has(id)) {
-        entry.addText(drafts.get(id)!);
-        drafts.delete(id);
-      }
-      // Подробностей нет или вопрос виден только в терминале — сразу показываем терминал.
-      if (terminal && (!activity || (isAsking(card) && !activity.asks.length))) {
-        onTerminal = true;
-        if (card.alive) openTerminal();
-        else terminal.offer(strings.terminalAsleep);
-      }
-      renderPane();
-      renderReply();
-      // Ни одна кнопка решения фокус сама не получает. Терминал свои нажатия придерживает сам.
-      if (!entry) root.querySelector<HTMLElement>(".back")?.focus();
-      else if (canReply(card)) entry.input.focus();
-      else if (onTerminal) terminal?.focus();
-      else toggle.focus();
+      // `claude attach` запустил бы завершённый процесс заново, это решает человек.
+      if (terminal && !terminal.opened) terminal.offer(strings.terminalAsleep);
+      focus();
     },
     update(snapshot) {
-      const started = awaited && snapshot.cards.find((c) => c.shortId === awaited);
-      if (started) {
-        awaited = null;
-        // Уводим, только если человек остался здесь и не начал писать новое.
-        if (shownId === id && !entry?.unsent()) queueMicrotask(() => options.onOpen(started.id));
-      }
       const fresh = snapshot.cards.find((c) => c.id === id);
       gone = snapshot.loaded && !fresh;
       card = fresh ?? (gone ? { ...card, alive: false } : card);
@@ -412,19 +382,20 @@ export function createSession(
       root.dataset.tone = toneOf(card);
 
       const { asks = [] } = activity ?? {};
-      const asked = slot.show(project ? placeOf(project, card) : card.project, asks, (agent) => askerName(activity, agent), () => {});
-      renderNotice(asked);
+      bypass.hidden = !activity?.bypass;
+      asked = slot.show(project ? placeOf(project, card) : card.project, asks, (agent) => askerName(activity, agent), () => {});
+      renderNotice();
       renderSide();
       renderSwitches(groups, snapshot);
       renderPane();
-      if (terminal && onTerminal && root.isConnected && !opened && card.alive) openTerminal();
+      watchCalls(asks);
+      if (terminal && onTerminal && root.isConnected && !terminal.opened && card.alive) terminal.open();
       if (stopMode === "idle" && stopArea.hidden === stoppable()) renderStop();
       view.tick(Date.now());
     },
     tick(now) {
       setText(state, gone ? strings.goneShort : phrase(card, now));
       if (activity?.agents.length && !onTerminal) flow.update(card, activity, now);
-      renderReply();
     },
     reveal() {
       if (onTerminal) terminal?.reveal();
@@ -434,7 +405,7 @@ export function createSession(
       else if (onTerminal) terminal?.focus();
       else showTerminal(true);
     },
-    focusReply: () => entry?.input.focus(),
+    focus,
     askStop,
     cancel() {
       if (stopMode === "ask") cancelStop();
@@ -442,9 +413,7 @@ export function createSession(
       return true;
     },
     dispose() {
-      shownId = null;
-      const rest = entry?.unsent() ?? "";
-      if (rest) drafts.set(id, joinText(drafts.get(id) ?? "", rest));
+      disposed = true;
       slot.dispose();
       terminal?.dispose();
     },

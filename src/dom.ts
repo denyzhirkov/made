@@ -32,6 +32,10 @@ export function errorText(error: unknown): string {
 /** keyCode 229: в WebKit Enter, завершающий ввод IME, приходит уже без isComposing. */
 export const isEnter = (e: KeyboardEvent) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
 
+/** Путей файла из Finder WebKit странице не даёт, а рядом с текстом картинка обычно лишь его снимок. */
+export const isOnlyFiles = ({ clipboardData }: ClipboardEvent) =>
+  !!clipboardData?.types.includes("Files") && !clipboardData.getData("text/plain");
+
 /** Заменяет детей, только если они другие: фокус и начатое нажатие остаются на месте. */
 export function setChildren(node: HTMLElement, children: Node[]) {
   if (children.length === node.childNodes.length && children.every((c, i) => c === node.childNodes[i])) return;

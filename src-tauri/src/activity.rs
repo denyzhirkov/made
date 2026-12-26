@@ -115,6 +115,9 @@ pub struct Activity {
     pub files: Vec<String>,
     pub summary: Option<String>,
     pub asks: Vec<Ask>,
+    /// Сессия не спрашивает разрешений. В старых записях поля нет.
+    #[serde(default)]
+    pub bypass: bool,
 }
 
 /// Откуда пришло событие. Одно событие может прийти из обоих мест, и источник —
@@ -137,6 +140,8 @@ pub struct Event {
     pub cwd: String,
     /// `None` у главного агента.
     pub agent: Option<AgentRef>,
+    /// Работает ли сессия без запросов разрешений. `None`, если событие об этом молчит.
+    pub bypass: Option<bool>,
     pub kind: EventKind,
 }
 
@@ -162,6 +167,8 @@ pub enum EventKind {
         tool: String,
         input: Value,
         ok: bool,
+        /// Субагент, работа которого и была этим вызовом.
+        agent: Option<String>,
     },
     Permission {
         tool: String,
@@ -321,6 +328,7 @@ impl Live {
             source,
             cwd,
             agent,
+            bypass,
             kind,
             ..
         } = event;
@@ -333,6 +341,10 @@ impl Live {
         }
         if self.root.is_empty() {
             self.root = cwd.clone();
+        }
+        // У субагента бывает свой режим, о сессии он не говорит.
+        if let (None, Some(bypass)) = (&agent, bypass) {
+            self.activity.bypass = bypass;
         }
         self.last = now;
         self.agent(MAIN, t("Главный", "Main"), now);
@@ -379,7 +391,11 @@ impl Live {
                 tool,
                 input,
                 ok,
+                agent: finished,
             } => {
+                if let Some(id) = finished {
+                    self.agent_stopped(&id, now);
+                }
                 if !self.ended.contains(&id) {
                     // Незнакомый вызов узнаём по аргументам, но у него может быть
                     // двойник, поэтому закрываем не больше одного запроса.
@@ -417,13 +433,7 @@ impl Live {
                     self.agent(&a.id, &a.name, now).ended_at = None;
                 }
             }
-            EventKind::AgentStop => {
-                self.settle(now, |p| p.agent == agent_id);
-                self.forget_calls(&agent_id);
-                if let Some(a) = self.activity.agents.iter_mut().find(|a| a.id == agent_id) {
-                    a.end(now);
-                }
-            }
+            EventKind::AgentStop => self.agent_stopped(&agent_id, now),
             EventKind::TaskCreated { id, text } => self.task(&id, Some(&text), None),
             EventKind::TaskDone { id, text } => self.task(&id, Some(&text), Some(TaskState::Done)),
             EventKind::Stop { words, background } => {
@@ -793,6 +803,14 @@ impl Live {
         tasks.drain(..extra);
     }
 
+    fn agent_stopped(&mut self, id: &str, now: i64) {
+        self.settle(now, |p| p.agent == id);
+        self.forget_calls(id);
+        if let Some(a) = self.activity.agents.iter_mut().find(|a| a.id == id) {
+            a.end(now);
+        }
+    }
+
     /// Заполняет паузы и держит размер в границах.
     fn tidy(&mut self, now: i64) {
         // Событие субагента могло прийти раньше любого события главного.
@@ -1045,6 +1063,22 @@ mod tests {
             (Some("1"), Some("2"))
         );
         assert_eq!(live.activity().asks.len(), 2);
+    }
+
+    /// Встроенный `web-fetch` не присылает ни `SubagentStart`, ни `SubagentStop`.
+    #[test]
+    fn a_subagent_ends_with_the_call_that_ran_it() {
+        let mut r = Run::new();
+        r.send("UserPromptSubmit", json!({}));
+        r.send(
+            "PreToolUse",
+            json!({"agent_id": "w", "agent_type": "web-fetch"}),
+        );
+        let result = |status| json!({"tool_name": "Agent", "tool_use_id": status, "tool_response": {"status": status, "agentId": "w"}});
+        r.send("PostToolUse", result("async_launched"));
+        assert_eq!(r.agent(1).ended_at, None);
+        r.send("PostToolUse", result("completed"));
+        assert!(r.agent(1).ended_at.is_some() && r.now_doing(1).is_empty());
     }
 
     #[test]
@@ -1368,6 +1402,33 @@ mod tests {
         );
         live.sync(Phase::Working, "", HANDED + 3000);
         assert_eq!(waits(&live), 1);
+    }
+
+    #[test]
+    fn bypass_follows_the_mode_of_the_main_agent() {
+        let mut r = Run::new();
+        let mut mode = |name: &str, change: Value| {
+            r.send(name, change);
+            r.live.activity().bypass
+        };
+        let bypass = || json!({ "permission_mode": "bypassPermissions" });
+        assert!(!mode("UserPromptSubmit", json!({})));
+        assert!(mode("PreToolUse", bypass()));
+        // Одни события о режиме молчат, другие говорят о режиме субагента.
+        assert!(mode("TaskCreated", json!({})));
+        assert!(mode("SubagentStop", json!({})));
+        assert!(!mode("Stop", json!({})));
+        assert!(!mode("SubagentStop", bypass()));
+        assert!(mode("UserPromptSubmit", bypass()));
+        assert!(Live::restore(r.live.saved()).activity().bypass);
+        assert!(!mode_missing());
+    }
+
+    /// Запись, сделанная до появления поля.
+    fn mode_missing() -> bool {
+        let mut old = json!(Activity::default());
+        old.as_object_mut().unwrap().remove("bypass");
+        serde_json::from_value::<Activity>(old).unwrap().bypass
     }
 
     #[test]

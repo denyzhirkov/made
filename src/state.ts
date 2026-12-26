@@ -17,6 +17,13 @@ export function survivor(before: string[], after: string[], lost: string): strin
   return before.slice(at + 1).find(alive) ?? before.slice(0, Math.max(at, 0)).reverse().find(alive) ?? null;
 }
 
+/**
+ * Папке начали доверять: в ней открылась новая сессия терминала. До согласия и при отказе её нет.
+ * Прежние сессии не в счёт, иначе задача отправлялась бы снова и снова.
+ */
+export const gainedTrust = (cards: Card[], before: Card[], path: string) =>
+  cards.some((c) => c.provider === "claude" && c.kind === "interactive" && c.alive && c.projectPath === path && !before.some((b) => b.id === c.id));
+
 export type Headline = "loading" | "unreachable" | "waiting" | "empty" | "nobody" | "nobodyStale";
 
 export function headline({ loaded, error, cards }: Snapshot): Headline {
@@ -26,10 +33,6 @@ export function headline({ loaded, error, cards }: Snapshot): Headline {
   if (error) return "nobodyStale";
   return cards.length ? "nobody" : "empty";
 }
-
-/** Те же правила, что у бэкенда: на открытый запрос живой сессии отвечают только в терминале. */
-export const canReply = (card: Card) =>
-  card.kind === "background" && !(card.alive && card.phase.kind === "waiting" && card.phase.reason !== "unspecified");
 
 export const canStop = (card: Card) =>
   card.shortId !== null && (card.alive || card.phase.kind === "waiting" || card.phase.kind === "working");

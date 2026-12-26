@@ -2,14 +2,17 @@
 // `&open=home` или `&open=<проект>` сразу раскрывает панель, `&bg=bright` кладёт под неё светлый фон.
 // `&voice=new|missing|loading|failed|nomic|silent|slow` меняет голос: `new` — ещё не спрашивали, без него TinyASR скачана и речь слышна.
 // `&agents=1` оставляет одного Claude: выбора агента нет.
+// `&update=available|loading|failed` показывает новую версию. Что ответит проверка: `mock.update`.
 // `&edge=bottom` ставит капсулу у нижнего края: карточка с вопросом выливается вверх.
+// `&bypass=1` отмечает billing как сессию без запросов разрешений.
 // Сочетание ⌃⌥Пробел: `mock.voice.key()`, в самом окне браузера работают и клавиши.
+// Файлы: перетащи их на окно или вставь ⌘V, пути будут выдуманные. Из сценариев: `mock.drag("enter", ["/a.png"])`, `mock.clipboard`.
 // В сборку не попадает, см. условие в main.ts.
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { translate } from "./mock.en.ts";
 import { language } from "./strings.ts";
-import type { Activity, Agent, ApiError, Card, Project, Provider, Snapshot, Step, StepKind, Voice, VoiceFile, VoiceModelId } from "./api.ts";
+import type { Activity, Agent, ApiError, Card, Project, Provider, Settings, Snapshot, Step, StepKind, Update, Voice, VoiceFile, VoiceModelId } from "./api.ts";
 
 const local: <T>(value: T) => T = language === "en" ? translate : (value) => value;
 const MIN = 60_000;
@@ -68,6 +71,7 @@ function activities(now: number): Record<string, Activity> {
       files: ["src/fees/total.rs", "src/fees/money.rs", "migrations/0043_fees.sql", "tests/fees.rs"],
       summary: null,
       asks: [{ id: "ask-harbor", kind: "permission", agentId: "main", tool: "Bash", title: "Применить миграцию к локальной базе?", detail: "psql -d harbor_dev -f migrations/0043_fees.sql", at: ago(4) }],
+      bypass: false,
     },
     landing: {
       agents: [last(agent("main", "Главный", now, 9, null, [["read", "Прочитал pages/pricing.tsx"], ["edit", "Изменил pages/pricing.tsx"]]), "wait", "Ждёт ответа", ago(0.7))],
@@ -75,6 +79,7 @@ function activities(now: number): Record<string, Activity> {
       files: ["pages/pricing.tsx"],
       summary: null,
       asks: [{ id: "ask-landing", kind: "question", agentId: "main", at: ago(0.7), questions: [{ text: "Как показывать годовую скидку?", options: ["Процентом", "Суммой"], multiple: false }] }],
+      bypass: false,
     },
     billing: {
       agents: [
@@ -84,14 +89,14 @@ function activities(now: number): Record<string, Activity> {
       ],
       tasks: tasks(5, "Найти расчёты НДС", "Описать интерфейс модуля", "Перенести округление", "Перенести ставки", "Обновить вызовы", "Покрыть тестами", "Убрать старый код", "Проверить счета"),
       files: ["src/vat/round.ts", "src/vat/rates.ts", "src/invoice.ts"],
-      summary: null, asks: [],
+      summary: null, asks: [], bypass: false,
     },
     atlas: {
       agents: [
         last(agent("main", "Главный", now, 6, null, work), "think", "Сравнивает две схемы базы", ago(0.4)),
         last(agent("c1", "Разведка", now, 3, null, scout), "read", "читает migrations/", ago(0.2)),
       ],
-      tasks: tasks(1, "Повторить падение", "Сравнить схемы", "Исправить", "Проверить откат"), files: [], summary: null, asks: [],
+      tasks: tasks(1, "Повторить падение", "Сравнить схемы", "Исправить", "Проверить откат"), files: [], summary: null, asks: [], bypass: false,
     },
     made: {
       agents: [
@@ -100,12 +105,14 @@ function activities(now: number): Record<string, Activity> {
       ],
       tasks: tasks(3, "Собрать примеры ответов", "Написать тесты", "Прогнать всё"),
       files: ["src-tauri/src/domain.rs", "src-tauri/src/claude.rs"],
-      summary: "Девять тестов добавлены, все проходят", asks: [],
+      summary: "Девять тестов добавлены, все проходят", asks: [], bypass: false,
     },
   };
 }
 
 const ANSI = local([
+  // Программа понимает вставку в скобках.
+  "\x1b[?2004h",
   "\x1b[1mClaude Code\x1b[0m \x1b[2m~/Projects/harbor\x1b[0m\r\n\r\n",
   "\x1b[2m>\x1b[0m Перенести расчёт комиссий на numeric\r\n\r\n",
   "\x1b[32m●\x1b[0m Прочитал \x1b[1msrc/fees.ts\x1b[0m \x1b[2m(148 строк)\x1b[0m\r\n",
@@ -116,6 +123,12 @@ const ANSI = local([
   "Выполнить эту команду?\r\n",
   "\x1b[36m❯ 1. Да\x1b[0m\r\n  2. Нет, сделай иначе\r\n\r\n",
 ]);
+
+const updates: Record<string, Update> = {
+  available: { kind: "available", version: "0.3.0", notes: "- MADE сама узнаёт о новой версии и ставит её по нажатию.\n- Капли двигаются плавнее." },
+  loading: { kind: "loading", done: 0.42 },
+  failed: { kind: "failed", message: "GitHub не отвечает. Проверь интернет" },
+};
 
 export function install() {
   const query = new URLSearchParams(location.search);
@@ -134,6 +147,7 @@ export function install() {
   if (state === "calm") cards = cards.filter((c) => c.group === "calm" || !c.alive);
   if (state === "one") cards = cards.filter((c) => c.id === "billing");
   if (state === "empty" || state === "loading" || state === "unreachable") cards = [];
+  if (query.get("bypass")) activity.billing!.bypass = true;
   if (state === "nohooks") {
     activity = {};
     cards = cards.map((c) => (c.id === "harbor" || c.id === "atlas" ? { ...c, kind: "interactive", shortId: null } : c));
@@ -148,10 +162,12 @@ export function install() {
   }
 
   let projects: Project[] = [...new Set(cards.map((c) => c.project))].map((name) => ({
-    path: root + name, name, saved: name === "made" || name === "wiki", provider: name === "atlas" ? "codex" : "claude",
+    path: root + name, name, saved: name === "made" || name === "wiki", provider: name === "atlas" ? "codex" : "claude", keep: false,
   }));
   let claudePath: string | null = "/Users/you/.local/bin/claude";
   let trusted = state !== "untrusted";
+  /** Папка, для которой открыт вопрос о доверии, и выделенный ответ: сначала отказ, как у Claude Code. */
+  let trusting = { path: "", yes: false };
   let failure = state === "error" || state === "unreachable" ? "Команда claude agents не ответила за 5 секунд." : "";
   let revision = 0;
   const voiceState = query.get("voice") ?? "";
@@ -159,10 +175,12 @@ export function install() {
   // Ручки для проверки из консоли и сценариев.
   const mock = {
     outputDelay: 50,
-    replyDelay: 0,
     written: "",
+    /** Процесс вышел раньше, чем получил записанное. `writes`: столько записей ещё пройдёт. */
+    failWrite: "",
+    writes: 0,
+    writeDelay: 0,
     opened: 0,
-    replies: 0,
     decisions: [] as unknown[],
     panels: [] as boolean[],
     /** Высоты, о которых карточка просила окно, и просьбы о клавиатуре. */
@@ -180,17 +198,45 @@ export function install() {
     hooksDelay: 200,
     noBackup: false,
     failSettings: "",
-    settings: { handoverMinutes: 3 },
+    settings: { handoverMinutes: 3, checkUpdates: true, claudeArgs: "", codexArgs: "" } as Settings,
+    /** Столько агент проверяет параметры запуска. Не понимает он `--nope`, разрешения отключают `--dangerously-skip-permissions` и `bypassPermissions`. */
+    argsDelay: 900,
+    consents: [] as boolean[],
+    update: {
+      state: local(updates[query.get("update") ?? ""] ?? { kind: "nothing" }) as Update,
+      /** Что найдёт проверка. */
+      found: { kind: "nothing" } as Update,
+      failCheck: "",
+      failDownload: "",
+      failInstall: "",
+      /** Отказ бэкенда: что-то ещё отправляется. */
+      refusal: "",
+      /** Прибавка за шаг, 10 шагов в секунду. */
+      speed: 0.05,
+      calls: [] as string[],
+      set(state: Update) {
+        mock.update.state = state;
+        return emit("update", state);
+      },
+    },
     /** `?agents=1`: на этом Mac только Claude. */
     providers: (query.get("agents") === "1" ? ["claude"] : ["claude", "codex"]) as Provider[],
-    started: [] as { projectPath: string; provider: Provider }[],
+    started: [] as { projectPath: string; provider: Provider; prompt: string; keep: boolean }[],
+    /** Что вернёт `paste_files`: пути файлов из буфера или сохранённая картинка. */
+    clipboard: ["/Users/you/Library/Application Support/dev.made.shell/pasted/image-2026-12-24-215307.png"],
+    pasteDelay: 100,
+    failFiles: "",
+    /** Файл, который исчез раньше, чем его скопировали. */
+    lostFile: "",
+    drag: (type: "enter" | "over" | "drop" | "leave", paths: string[] = []) =>
+      emit(`tauri://drag-${type}`, type === "leave" ? null : { paths, position: { x: 0, y: 0 } }),
     project(name: string, change: Partial<Project>) {
       projects = projects.map((p) => (p.name === name ? { ...p, ...change } : p));
     },
     agents: (id: string) => activity[id]?.agents ?? [],
     push: () => emit("snapshot", snapshot()),
     activity: (id: string, change: Partial<Activity>) => {
-      const empty: Activity = { agents: [], tasks: [], files: [], summary: null, asks: [] };
+      const empty: Activity = { agents: [], tasks: [], files: [], summary: null, asks: [], bypass: false };
       activity = { ...activity, [id]: { ...(activity[id] ?? empty), ...change } };
     },
     patch(id: string, change: Partial<Card>) {
@@ -296,19 +342,19 @@ export function install() {
       return "0.1.0";
     },
     async pick_project() {
-      const project: Project = { path: root + "new-project", name: "new-project", saved: true, provider: "claude" };
+      const project: Project = { path: root + "new-project", name: "new-project", saved: true, provider: "claude", keep: false };
       projects = [...projects.filter((p) => p.path !== project.path), project];
       return project;
     },
     remove_project({ path }) {
       projects = projects.filter((p) => p.path !== path);
     },
-    async start_task({ projectPath, prompt, provider }) {
+    async start_task({ projectPath, prompt, provider, keep }) {
       await wait(prompt.includes("долго") ? 1500 : 300);
       if (!trusted) return fail("Workspace not trusted", "untrusted");
       if (prompt.includes("ошибка")) return fail("Не удалось запустить claude: процесс завершился с кодом 1.");
-      mock.started.push({ projectPath, provider });
-      projects = projects.map((p) => (p.path === projectPath ? { ...p, provider } : p));
+      mock.started.push({ projectPath, provider, prompt, keep });
+      projects = projects.map((p) => (p.path === projectPath ? { ...p, provider, keep } : p));
       const shortId = Math.random().toString(16).slice(2, 8);
       const at = Date.now();
       const name = projectPath.slice(root.length);
@@ -318,13 +364,13 @@ export function install() {
       }];
       return shortId;
     },
-    async reply({ shortId, text }) {
-      mock.replies++;
-      await wait(mock.replyDelay || (text.includes("долго") ? 1500 : 300));
-      if (text.includes("ошибка")) return fail("Сессия не приняла ответ.");
-      if (text.includes("заново")) return fail("Сессию остановили до первого ответа, продолжить её нельзя", "no_transcript");
-      cards = cards.map((c) =>
-        c.shortId === shortId ? { ...c, alive: true, phase: { kind: "working" }, group: "working", since: Date.now() } : c);
+    take_files: ({ paths }: { paths: string[] }) => ({
+      paths: paths.filter((p) => p !== mock.lostFile),
+      problem: paths.includes(mock.lostFile) ? `Не приложено: ${mock.lostFile.split("/").at(-1)}.` : null,
+    }),
+    async paste_files() {
+      await wait(mock.pasteDelay);
+      return mock.failFiles ? fail(mock.failFiles) : { paths: mock.clipboard, problem: null };
     },
     async stop_session({ shortId }) {
       await wait(300);
@@ -335,20 +381,31 @@ export function install() {
       const id = ++mock.opened;
       channels.set(id, channel);
       const lines = target.kind === "trust"
-        ? [`\x1b[1mДоверяешь файлам в этой папке?\x1b[0m\r\n${target.projectPath}\r\n\r\n\x1b[36m❯ 1. Да\x1b[0m\r\n  2. Нет\r\n\r\nНажми Enter: `]
+        ? [`\x1b[1mTrust this folder?\x1b[0m\r\n${target.projectPath}\r\n\r\n\x1b[36m❯ No, exit\x1b[0m\r\n  Yes, I trust this folder\r\n`]
         : cards.find((c) => c.shortId === target.shortId)?.provider === "codex" ? ANSI.map((line) => line.replace("Claude Code", "Codex")) : ANSI;
       setTimeout(() => lines.forEach((line) => print(id, line)), mock.outputDelay);
-      if (target.kind === "trust") trusted = false;
+      if (target.kind === "trust") trusting = { path: target.projectPath, yes: false };
       return id;
     },
-    write_terminal({ id, data }) {
+    async write_terminal({ id, data }) {
+      if (mock.writeDelay) await wait(mock.writeDelay);
+      if (mock.failWrite && mock.writes-- <= 0) return fail(mock.failWrite);
       mock.written += data;
-      if (state === "untrusted" && data === "\r") {
+      if (trusting.path && data === "\x1b[B") {
+        trusting.yes = true;
+        print(id, "\x1b[2A\r  No, exit\r\n\x1b[36m❯ Yes, I trust this folder\x1b[0m\r\n");
+      } else if (trusting.path && data === "\r") {
+        const { path, yes } = trusting;
+        trusting = { path: "", yes: false };
+        if (!yes) return channels.get(id)?.onmessage(new ArrayBuffer(0));
         trusted = true;
-        print(id, "\r\n\x1b[32mПапка отмечена как доверенная.\x1b[0m\r\n");
-        channels.get(id)?.onmessage(new ArrayBuffer(0));
+        print(id, "\r\nClaude Code\r\n");
+        mock.add({
+          ...cards[0]!, id: "trusting", provider: "claude", shortId: null, project: path.slice(root.length), projectPath: path,
+          name: "claude", kind: "interactive", alive: true, phase: { kind: "idle" }, group: "calm",
+        });
       } else if (data === "\x04") channels.get(id)?.onmessage(new ArrayBuffer(0));
-      else print(id, data === "\x1b" ? "[Esc]" : data.replaceAll("\r", "\r\n"));
+      else print(id, data === "\x1b" ? "[Esc]" : data.replace(/\x1b\[20[01]~/g, "").replaceAll("\r", "\r\n"));
     },
     decide: ({ askId, allow, message }) => settle(askId, { askId, allow, message }),
     answer: ({ askId, answers }) => settle(askId, { askId, answers }),
@@ -374,12 +431,51 @@ export function install() {
       hooked = install;
       return mock.noBackup ? "" : "/Users/you/.claude/settings.json.made-backup-20261224";
     },
-    async set_settings({ settings }) {
-      await wait(150);
+    async set_settings({ change, consent }: { change: Partial<Settings>; consent: boolean }) {
+      const args = change.claudeArgs ?? change.codexArgs;
+      await wait(args ? mock.argsDelay : 150);
+      if (args?.includes("--nope")) return fail(local("Агент не знает параметра --nope."));
+      if (/--dangerously-skip-permissions|bypassPermissions/.test(args ?? "") && !consent) {
+        return fail(local("Параметры отключают запросы разрешений."), "bypass");
+      }
+      mock.consents.push(consent);
       if (mock.failSettings) return fail(mock.failSettings);
-      mock.settings = settings;
+      mock.settings = { ...mock.settings, ...change };
       await mock.push();
     },
+    update_state: () => mock.update.state,
+    async check_updates() {
+      mock.update.calls.push("check");
+      await wait(400);
+      if (mock.update.failCheck) return fail(mock.update.failCheck);
+      await mock.update.set(mock.update.found);
+      return mock.update.found;
+    },
+    async download_update() {
+      const { update } = mock;
+      update.calls.push("download");
+      const before = update.state;
+      for (let done = 0; done < 1; done += update.speed) {
+        await update.set({ kind: "loading", done });
+        await wait(100);
+        if (update.failDownload && done > 0.3) {
+          await update.set({ kind: "failed", message: update.failDownload });
+          return false;
+        }
+      }
+      await update.set(before.kind === "available" ? before : local(updates.available!));
+      return true;
+    },
+    async install_update() {
+      const { update } = mock;
+      update.calls.push("install");
+      await wait(500);
+      if (update.refusal) return fail(update.refusal);
+      // Вместо перезапуска окно остаётся как есть.
+      if (!update.failInstall) return new Promise(() => {});
+      await update.set({ kind: "failed", message: update.failInstall });
+    },
+    open_releases: () => void mock.update.calls.push("releases"),
     voice: () => mock.voice.state,
     choose_voice({ id }: { id: VoiceModelId | null }) {
       const { voice } = mock;
@@ -451,7 +547,10 @@ export function install() {
     },
     set_keyboard: ({ on }) => void mock.keyboard.push(on),
     resize_terminal() {},
-    close_terminal: ({ id }) => void channels.delete(id),
+    close_terminal({ id }) {
+      channels.delete(id);
+      mock.drop("trusting");
+    },
   };
 
   mockWindows("main");
@@ -462,6 +561,15 @@ export function install() {
   // В приложении это сочетание забирает macOS, и страница его не видит.
   window.addEventListener("keydown", (e) => {
     if (e.code === "Space" && e.ctrlKey && e.altKey && !e.repeat) void mock.voice.key();
+  });
+
+  // Вместо Tauri: браузер путей не даёт, только имена.
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("dragenter", (e) => void (!e.relatedTarget && mock.drag("enter", ["/Users/you/Downloads/file"])));
+  window.addEventListener("dragleave", (e) => void (!e.relatedTarget && mock.drag("leave")));
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    void mock.drag("drop", [...(e.dataTransfer?.files ?? [])].map((f) => `/Users/you/Downloads/${f.name}`));
   });
 
   void import("./preview.css");

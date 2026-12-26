@@ -9,6 +9,9 @@ export function createLosses(onChange: (latest: string) => void) {
   let changedAt = -Infinity;
   return {
     root,
+    get any() {
+      return shown.size > 0;
+    },
     add(title: string, text: string, tone: "plain" | "error" = "error") {
       const key = JSON.stringify([title, text]);
       if (shown.has(key)) return;

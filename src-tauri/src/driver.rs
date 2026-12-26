@@ -19,17 +19,13 @@ pub trait Driver: Send + Sync {
 
     fn list(&self) -> Result<Vec<Session>>;
 
-    /// Свежее состояние одной сессии, с которой человек хочет что-то сделать.
-    fn session(&self, short_id: &str) -> Result<Option<Session>> {
-        let mut all = self.list()?.into_iter();
-        Ok(all.find(|s| s.short_id.as_deref() == Some(short_id)))
-    }
+    /// Годятся ли параметры запуска, может занять секунды. `true`, если сессия с ними не
+    /// спрашивает разрешений.
+    fn check_args(&self, args: &str) -> Result<bool>;
 
     /// Запускает фоновую сессию и возвращает её короткий идентификатор.
-    fn start(&self, project: &Path, prompt: &str) -> Result<String>;
-
-    /// `session` должна быть из свежего списка: по её состоянию выбирается способ доставки.
-    fn reply(&self, session: &Session, text: &str) -> Result<()>;
+    /// `args` — параметры из настроек, одной строкой.
+    fn start(&self, project: &Path, prompt: &str, args: &str) -> Result<String>;
 
     fn stop(&self, short_id: &str) -> Result<()>;
 

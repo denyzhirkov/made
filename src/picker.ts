@@ -141,9 +141,9 @@ export function createPicker(options: {
   renderButton();
   return {
     root: menu.root, update, open: menu.open, add, choose,
-    /** Чем запустили задачу: снимок подтвердит это чуть позже. */
-    remember({ path, provider }: Project) {
-      setProjects(projects.map((p) => (p.path === path ? { ...p, provider } : p)));
+    /** С чем запустили задачу: снимок подтвердит это чуть позже. */
+    remember({ path, provider, keep }: Project) {
+      setProjects(projects.map((p) => (p.path === path ? { ...p, provider, keep } : p)));
       options.onProject(known());
     },
     get chosen() { return known(); },

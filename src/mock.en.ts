@@ -25,6 +25,9 @@ const WORDS: Record<string, string> = {
   "Повторить падение": "Reproduce the failure", "Сравнить схемы": "Compare the schemas", "Исправить": "Fix it", "Проверить откат": "Check the rollback",
   "Собрать примеры ответов": "Collect sample replies", "Написать тесты": "Write the tests", "Прогнать всё": "Run everything",
   "Девять тестов добавлены, все проходят": "Nine tests added, all passing",
+  "- MADE сама узнаёт о новой версии и ставит её по нажатию.\\n- Капли двигаются плавнее.": "- MADE finds out about a new version by itself and installs it on one press.\\n- Drops move more smoothly.",
+  "GitHub не отвечает. Проверь интернет": "GitHub isn't responding. Check your connection",
+  "Агент не знает параметра --nope.": "The agent doesn't know --nope.", "Параметры отключают запросы разрешений.": "The parameters turn off permission requests.",
   "148 строк": "148 lines", "Выполнить эту команду?": "Run this command?", "1. Да": "1. Yes", "2. Нет, сделай иначе": "2. No, do it differently",
 };
 // Длинные раньше: короткие бывают их частью.
