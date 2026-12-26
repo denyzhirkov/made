@@ -2,9 +2,9 @@ import { getVersion } from "@tauri-apps/api/app";
 import { checkUpdates, downloadUpdate, getUpdate, installUpdate, onUpdate, openReleases } from "./api.ts";
 import type { Update } from "./api.ts";
 import { el, errorText, setText } from "./dom.ts";
-import { reveal } from "./format.ts";
+import { ownNotes, reveal } from "./format.ts";
 import { disturb } from "./guard.ts";
-import { strings } from "./strings.ts";
+import { language, strings } from "./strings.ts";
 import { setHint } from "./tip.ts";
 
 /** Новая версия MADE: строка на главной и проверка в настройках. */
@@ -49,7 +49,7 @@ export function createUpdates({ blocker }: {
         : busy ? strings.downloading
         : state.kind === "available" ? strings.newVersion(state.version) : ""));
     said.classList.toggle("error", failed && !refusal && !installing);
-    if (state.kind === "available") setText(notes, reveal(state.notes));
+    if (state.kind === "available") setText(notes, reveal(ownNotes(state.notes, language)));
     news.hidden = state.kind !== "available" || !state.notes || busy;
     if (news.hidden) notes.hidden = true;
     news.ariaExpanded = String(!notes.hidden);

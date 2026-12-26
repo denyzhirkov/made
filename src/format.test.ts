@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { age, duration, plural, reveal, tilde } from "./format.ts";
+import { age, duration, ownNotes, plural, reveal, tilde } from "./format.ts";
+
+test("описание версии на своём языке, а без пары какое есть", () => {
+  const both = "- New\n- More\n\n* * *\n\n- Новое";
+  assert.equal(ownNotes(both, "en"), "- New\n- More");
+  assert.equal(ownNotes(both.replaceAll("\n", "\r\n"), "ru"), "- Новое");
+  assert.equal(ownNotes("- Одно", "en"), "- Одно");
+  assert.equal(ownNotes("- Одно", "ru"), "- Одно");
+});
 
 test("duration", () => {
   assert.equal(duration(-5), "0 с");

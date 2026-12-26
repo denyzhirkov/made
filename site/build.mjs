@@ -171,7 +171,7 @@ const html = (lang, t) => `<!doctype html>
 </main>
 <footer class="wrap">
   <p>${t.footer}</p>
-  <nav><a href="${repo}">GitHub</a><a href="${repo}/blob/main/CHANGELOG.md">${t.changelog} ${version}</a><a href="${repo}/blob/main/LICENSE">${t.license}</a></nav>
+  <nav><a href="${repo}">GitHub</a><a href="${repo}/blob/main/CHANGELOG${lang === "en" ? ".en" : ""}.md">${t.changelog} ${version}</a><a href="${repo}/blob/main/LICENSE">${t.license}</a></nav>
 </footer>
 <script>
   const live = document.querySelector(".live");

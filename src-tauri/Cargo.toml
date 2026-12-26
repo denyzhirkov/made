@@ -1,6 +1,6 @@
 [package]
 name = "made"
-version = "0.3.0"
+version = "0.3.1"
 description = "macOS shell over Claude Code and Codex sessions: see who is waiting for you and answer in one click"
 license = "GPL-3.0-only"
 repository = "https://github.com/denyzhirkov/made"

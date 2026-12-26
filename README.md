@@ -7,7 +7,7 @@
 **An ADE (agentic development environment) for macOS: run many Claude Code and Codex sessions at once.**
 See which agent is waiting for you, answer it in one click, get back to work.
 
-[Русский](README.ru.md) · [Website](https://denyzhirkov.github.io/made/) · [Changelog](CHANGELOG.md)
+[Русский](README.ru.md) · [Website](https://denyzhirkov.github.io/made/) · [Changelog](CHANGELOG.en.md)
 
 </div>
 

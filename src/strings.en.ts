@@ -182,6 +182,8 @@ export const en: Strings = {
 
   terminalLabel: "Session terminal",
   terminalOpening: "Opening the terminal…",
+  terminalPaused: "Something new appeared, so keys were not accepted. Pause for a moment.",
+  terminalReady: "The terminal accepts keys again.",
   terminalAsleep: "This session's process has ended. To continue the conversation, open the terminal and type there.",
   resume: "Continue the conversation",
   terminalClosed: "The terminal has closed.",

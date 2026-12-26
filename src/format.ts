@@ -34,6 +34,12 @@ export const clock = (time: number) =>
 const UNSEEN =
   /[\u0000-\u0008\u000b-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb]|[\u{e0000}-\u{e0fff}]/gu;
 
+/** Описание версии приходит на двух языках: английский, `* * *`, русский. Без разделителя показываем всё. */
+export function ownNotes(notes: string, language: "en" | "ru"): string {
+  const [en = "", ru] = notes.replaceAll("\r\n", "\n").split("\n\n* * *\n\n");
+  return (language === "ru" && ru) || en;
+}
+
 /** Команда, за которую человек отвечает, не должна прятать ничего: невидимое показываем кодом. */
 export const reveal = (text: string) =>
   text

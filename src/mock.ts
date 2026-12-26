@@ -125,7 +125,7 @@ const ANSI = local([
 ]);
 
 const updates: Record<string, Update> = {
-  available: { kind: "available", version: "0.3.0", notes: "- MADE сама узнаёт о новой версии и ставит её по нажатию.\n- Капли двигаются плавнее." },
+  available: { kind: "available", version: "0.3.0", notes: "- MADE learns about a new version and installs it on one press.\n- Drops move more smoothly.\n\n* * *\n\n- MADE сама узнаёт о новой версии и ставит её по нажатию.\n- Капли двигаются плавнее." },
   loading: { kind: "loading", done: 0.42 },
   failed: { kind: "failed", message: "GitHub не отвечает. Проверь интернет" },
 };

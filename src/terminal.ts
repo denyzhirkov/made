@@ -19,6 +19,9 @@ const THEME: ITheme = {
 
 const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
+/** Сколько видно, что терминал снова принимает клавиши. */
+const READY_MS = 1500;
+const MODIFIERS = ["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "Dead"];
 const USER_INPUT = ["keydown", "keypress", "beforeinput", "input", "paste", "drop", "mousedown", "mouseup"];
 
 export interface TerminalPane {
@@ -47,7 +50,10 @@ export function createTerminal(target: TerminalTarget, options: {
 } = {}): TerminalPane {
   const screen = el("div", { className: "screen", role: "group", ariaLabel: strings.terminalLabel });
   const note = el("p", { className: "terminal-note", role: "status" });
-  const root = el("div", { className: "term" }, screen, note);
+  /** Поверх экрана: иначе терминал сменил бы размер. */
+  const paused = el("p", { className: "terminal-paused", role: "status" });
+  const root = el("div", { className: "term" }, screen, note, paused);
+  let calm = 0;
 
   const fit = new FitAddon();
   let xterm: Xterm | null = null;
@@ -74,6 +80,11 @@ export function createTerminal(target: TerminalTarget, options: {
       if (armed) return;
       e.preventDefault();
       e.stopPropagation();
+      // Пока терминал открывается, об этом уже сказано.
+      if (!running || note.textContent || !(e instanceof KeyboardEvent) || e.type !== "keydown") return;
+      if (e.metaKey || MODIFIERS.includes(e.key)) return;
+      clearTimeout(calm);
+      paused.textContent = strings.terminalPaused;
     }, true);
   }
   // Enter, нажатый до появления вставленного текста, не должен его отправить, в том числе если его удерживают.
@@ -90,6 +101,11 @@ export function createTerminal(target: TerminalTarget, options: {
     e.stopPropagation();
     options.onFiles();
   }, true);
+
+  function hush() {
+    clearTimeout(calm);
+    paused.textContent = "";
+  }
 
   function say(text: string, tone: "plain" | "error" = "plain") {
     note.textContent = text;
@@ -110,6 +126,7 @@ export function createTerminal(target: TerminalTarget, options: {
     generation++;
     remote = null;
     running = false;
+    hush();
     wake();
     sign(receipts.splice(0), false);
     const again = sayWithButton(text, strings.terminalReopen, tone);
@@ -195,6 +212,10 @@ export function createTerminal(target: TerminalTarget, options: {
       if (rest > 0) return void setTimeout(arm, rest);
       armed = true;
       say("");
+      if (paused.textContent) {
+        paused.textContent = strings.terminalReady;
+        calm = window.setTimeout(hush, READY_MS);
+      }
       wake();
     };
     disarm = () => {
@@ -264,6 +285,7 @@ export function createTerminal(target: TerminalTarget, options: {
     dispose() {
       generation++;
       running = false;
+      hush();
       wake();
       sign(receipts.splice(0), false);
       guard?.dispose();

@@ -389,7 +389,7 @@ code { padding: 2px 7px; font: 0.92em ui-monospace, Menlo, monospace; color: var
 /* Имя файла важнее начала пути, поэтому обрезается начало. */
 .fl { padding: 2.5px 0; overflow: hidden; font-size: 12px; color: var(--t2); text-align: left; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
 
-.term { display: flex; flex-direction: column; min-height: 220px; padding: 16px 18px; background: rgb(0 0 0 / 0.46); border-radius: 18px; }
+.term { position: relative; display: flex; flex-direction: column; min-height: 220px; padding: 16px 18px; background: rgb(0 0 0 / 0.46); border-radius: 18px; }
 /* Терминал шире остального: по бокам тот же зазор до края окна, что и снизу. */
 .on-terminal .body { display: flex; flex-direction: column; margin: 0 -20px; padding-inline: 20px; }
 /* Под высокой карточкой терминал остаётся на виду вместе со строкой ввода. */
@@ -403,6 +403,8 @@ code { padding: 2px 7px; font: 0.92em ui-monospace, Menlo, monospace; color: var
 .term.offer { justify-content: center; }
 .term.offer .screen { display: none; }
 .term.offer .b { display: block; margin: 14px 0 0; }
+.terminal-paused { position: absolute; right: 18px; bottom: 14px; max-width: calc(100% - 36px); padding: 6px 14px; color: var(--t1); background: rgb(38 40 45 / 0.98); border-radius: 14px; pointer-events: none; }
+.terminal-paused:empty { display: none; }
 .terminal-note { color: var(--t2); user-select: text; -webkit-user-select: text; }
 .terminal-note.error { color: var(--fail); }
 .terminal-note:empty { display: none; }
